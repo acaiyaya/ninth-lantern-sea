@@ -1,0 +1,286 @@
+import { FONT, PALETTE } from './config.js';
+import { formatCoins } from './economy.js';
+import { GEAR_GROUPS, RECIPES, shopCatalog } from './gear.js';
+import { bestCatch, discoveredCount, journalGridCells } from './journal.js';
+import { questProgress } from './quests.js';
+import { RARITIES, SPECIES } from './species.js';
+import { WATERS } from './waters.js';
+import { caption, ellipse, glow, panel, polygon, segment, star } from './canvas.js';
+import { drawFish } from './render-fish.js';
+
+export const JOURNAL_GRID = { x: 36, y: 190, w: 113, h: 60, columns: 8 };
+export const SHOP_TABS = ['rod', 'reel', 'line', 'bait', 'boat', 'craft'];
+export const SHOP_TAB_STRIP = { x: 621, y: 148, w: 54, h: 30 };
+export const SHOP_ROWS = { x: 621, y: 191, w: 327, h: 47 };
+export const QUEST_BUTTON = { x: 852, y: 546, w: 93, h: 31 };
+const CHART = { x: 35, y: 148, w: 553, h: 359 };
+const SIDEBAR = { x: 977, y: 103, w: 275, h: 329 };
+
+const title = { font: FONT.title, weight: 600 };
+const textMuted = { color: PALETTE.muted, size: 13 };
+
+export function chartNode(water) {
+  return { x: CHART.x + 32 + water.mapX * (CHART.w - 60), y: CHART.y + 18 + water.mapY * (CHART.h - 70), w: 130, h: 42 };
+}
+
+export function shopItems(game) {
+  return game.shopTab === 'craft' ? RECIPES : shopCatalog().filter(item => item.kind === game.shopTab);
+}
+
+export function drawTitleScreen(ctx) {
+  const shade = ctx.createLinearGradient(0, 0, 1032, 0);
+  shade.addColorStop(0, '#0a1325f7');
+  shade.addColorStop(.63, '#0a1325b7');
+  shade.addColorStop(1, '#0a132500');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 86, 1040, 574);
+  caption(ctx, 'THE NINTH', 70, 236, { ...title, size: 83, tracking: 1.2 });
+  caption(ctx, 'LANTERN SEA', 65, 330, { ...title, size: 94, color: PALETTE.gold, tracking: 1.6 });
+  segment(ctx, 73, 350, 642, 350, '#e5bc824d');
+  caption(ctx, 'Cast for the fish that carry drowned stars.', 75, 399, { font: FONT.title, weight: 400, size: 29 });
+  panel(ctx, 73, 438, 292, 58, { fill: '#e9bd7f', stroke: '#fff0c8', radius: 7, line: 1.2 });
+  star(ctx, 96, 466, 8, '#3e3333');
+  caption(ctx, 'Begin fishing', 113, 475, { size: 23, color: '#201d2b', weight: 750 });
+  caption(ctx, 'Space', 345, 473, { font: FONT.mono, size: 15, align: 'right', color: '#3c3034' });
+  caption(ctx, 'H opens the keeper’s guide', 76, 530, { size: 16, color: PALETTE.muted });
+}
+
+export function drawSidebar(ctx, game, drawScene) {
+  const { x, y, w, h } = SIDEBAR;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 10);
+  ctx.clip();
+  panel(ctx, x, y, w, h, { fill: '#102339', stroke: null, radius: 0 });
+  ctx.translate(x - 1, y + 30);
+  ctx.scale(.287, .49);
+  drawScene(ctx, game, true);
+  ctx.restore();
+
+  const footer = ctx.createLinearGradient(0, y + h - 72, 0, y + h);
+  footer.addColorStop(0, '#09162600');
+  footer.addColorStop(.50, '#091626e8');
+  footer.addColorStop(1, '#091626');
+  panel(ctx, x + 1, y + h - 73, w - 2, 72, { fill: footer, stroke: null, radius: 6 });
+  panel(ctx, x, y, w, h, { fill: null, stroke: '#718b99', radius: 10 });
+  caption(ctx, 'ON THE WATER', x + 13, y + 26, { size: 12, tracking: 1.8, color: PALETTE.gold });
+  const fish = game.fishing.fish;
+  const showFish = fish && ['reeling', 'bite', 'caught'].includes(game.fishing.phase);
+  caption(ctx, showFish ? fish.name : WATERS.find(water => water.id === game.water).name, x + 13, y + h - 15, { ...title, size: 20, maxWidth: w - 26 });
+}
+
+export function drawJournalScreen(ctx, game) {
+  panel(ctx, 24, 103, 940, 550, { fill: '#0c1828f6', stroke: '#7893a1', radius: 12 });
+  caption(ctx, 'Lantern Journal', 43, 144, { ...title, size: 39 });
+  caption(ctx, `${discoveredCount(game.journal)} of 48 species`, 322, 143, { size: 24, color: PALETTE.gold });
+  let legendX = 47;
+  for (const [name, rarity] of Object.entries(RARITIES)) {
+    star(ctx, legendX, 172, 5, rarity.color);
+    caption(ctx, name[0].toUpperCase() + name.slice(1), legendX + 10, 177, { size: 13, color: rarity.color });
+    legendX += 109;
+  }
+  caption(ctx, 'Select a fish to read its entry', 944, 175, { ...textMuted, align: 'right' });
+  const cells = journalGridCells(game.journal);
+  for (let index = 0; index < cells.length; index++) {
+    const { species, entry } = cells[index];
+    const column = index % JOURNAL_GRID.columns;
+    const row = Math.floor(index / JOURNAL_GRID.columns);
+    const x = JOURNAL_GRID.x + column * JOURNAL_GRID.w;
+    const y = JOURNAL_GRID.y + row * JOURNAL_GRID.h;
+    const selected = game.journalSelected === species.id;
+    const ink = RARITIES[species.rarity].color;
+    panel(ctx, x, y, JOURNAL_GRID.w - 6, JOURNAL_GRID.h - 5, {
+      fill: entry ? '#192b3c' : '#111d2d', stroke: selected ? PALETTE.gold : entry ? ink + '79' : '#385263', radius: 5,
+    });
+    drawFish(ctx, species, x + 53, y + 24, 60, -.06, false, 0, entry ? '' : '#37495b');
+    if (entry) {
+      caption(ctx, species.name.replace('The Ninth Lantern ', 'Ninth '), x + 53, y + 49, { size: 12, align: 'center', color: ink, maxWidth: 99 });
+    } else {
+      caption(ctx, '—', x + 53, y + 48, { size: 12, align: 'center', color: '#8babb1' });
+    }
+  }
+  const selected = SPECIES.find(species => species.id === game.journalSelected);
+  const best = bestCatch(game.journal);
+  const specimen = selected ?? SPECIES.find(species => species.id === best?.id);
+  const entry = specimen && game.journal.entries[specimen.id];
+  const bestLabel = best ? `${best.name}  ·  ${best.kg.toFixed(1)} kg  ·  ${formatCoins(best.coins)}` : 'Land a fish to begin your journal';
+  panel(ctx, 36, 558, 899, 81, { fill: '#17283a', stroke: '#bea177', radius: 7 });
+  if (entry) drawFish(ctx, specimen, 108, 598, 110, -.11, false, game.clock);
+  else star(ctx, 106, 598, 23, '#c9b384');
+  caption(ctx, selected ? (entry ? 'FIELD NOTES' : 'UNDISCOVERED') : 'BEST CATCH', 178, 583, { size: 12, tracking: 1.55, color: PALETTE.gold });
+  const info = selected ? (entry ? `${selected.name}  ·  ${entry.bestKg.toFixed(1)} kg best  ·  ${entry.count} landed`
+    : `Fish ${WATERS.find(water => water.id === selected.water).name} to discover this species.`) : bestLabel;
+  caption(ctx, info, 177, 610, { ...title, size: 23, maxWidth: 735 });
+  if (entry) caption(ctx, specimen.blurb, 178, 631, { ...textMuted, maxWidth: 738 });
+}
+
+const COASTS = [
+  [[.04, .70], [.09, .52], [.15, .54], [.18, .62], [.23, .63], [.21, .77], [.14, .84], [.10, .81]],
+  [[.21, .38], [.23, .29], [.30, .26], [.32, .18], [.39, .29], [.37, .43], [.32, .48], [.26, .46]],
+  [[.39, .64], [.45, .57], [.50, .60], [.55, .55], [.59, .67], [.59, .76], [.49, .83], [.46, .78], [.40, .80]],
+  [[.44, .28], [.45, .15], [.52, .19], [.56, .12], [.62, .19], [.61, .31], [.55, .39], [.52, .34], [.49, .41]],
+  [[.70, .54], [.73, .46], [.75, .38], [.81, .34], [.86, .43], [.91, .43], [.92, .55], [.84, .62], [.79, .58]],
+  [[.72, .15], [.73, .09], [.80, .06], [.83, .01], [.89, .07], [.88, .16], [.85, .20], [.79, .19]],
+];
+
+function drawChartContours(ctx) {
+  for (const [index, coast] of COASTS.entries()) {
+    const hue = WATERS[index].palette.glow;
+    const points = coast.map(([x, y]) => [CHART.x + x * CHART.w, CHART.y + y * CHART.h]);
+    const center = points.reduce(([x, y], [nextX, nextY]) => [x + nextX / points.length, y + nextY / points.length], [0, 0]);
+    for (let ring = 3; ring >= 1; ring--) {
+      const scale = 1 + ring * .22;
+      const contour = points.map(([x, y]) => [center[0] + (x - center[0]) * scale, center[1] + (y - center[1]) * scale]);
+      polygon(ctx, contour, ring === 3 ? '#2a546430' : null, '#87b6bd35');
+    }
+    polygon(ctx, points, '#385864', '#8ac2c9a9', 1.5);
+    polygon(ctx, points.slice(0, 5).concat([center]), hue + '51', '#bad8cf5e', 1);
+    for (let ridge = 0; ridge < 3; ridge++) {
+      const x = center[0] + (ridge - 1) * 13;
+      const y = center[1] - 6 + (ridge % 2) * 6;
+      polygon(ctx, [[x - 7, y + 5], [x, y - 5], [x + 6, y + 4]], '#91adb15f');
+    }
+  }
+}
+
+function drawChart(ctx, game) {
+  panel(ctx, CHART.x, CHART.y, CHART.w, CHART.h, { fill: '#193446', stroke: '#76949d', radius: 8 });
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(CHART.x, CHART.y, CHART.w, CHART.h, 8);
+  ctx.clip();
+  for (let x = CHART.x + 17; x < CHART.x + CHART.w; x += 29) segment(ctx, x, CHART.y, x, CHART.y + CHART.h, '#9ac3c316');
+  for (let y = CHART.y + 16; y < CHART.y + CHART.h; y += 29) segment(ctx, CHART.x, y, CHART.x + CHART.w, y, '#9ac3c320');
+  drawChartContours(ctx);
+  const compassX = 91;
+  const compassY = 222;
+  ellipse(ctx, compassX, compassY, 30, 30, '#dfc69591', true);
+  star(ctx, compassX, compassY, 25, '#d1c095');
+  star(ctx, compassX, compassY, 9, '#f9e4b4');
+  caption(ctx, 'N', compassX, compassY - 37, { ...title, size: 12, align: 'center', color: PALETTE.gold });
+  ctx.setLineDash([4, 5]);
+  for (let index = 1; index < WATERS.length; index++) {
+    const from = chartNode(WATERS[index - 1]);
+    const to = chartNode(WATERS[index]);
+    segment(ctx, from.x, from.y, to.x, to.y, '#efd0a29b', 1.7);
+  }
+  ctx.setLineDash([]);
+  WATERS.forEach((water, index) => {
+    const { x, y } = chartNode(water);
+    const owned = game.unlocked.includes(water.id);
+    const selected = game.mapSelected === index;
+    const color = owned ? PALETTE.teal : PALETTE.gold;
+    glow(ctx, x, y, selected ? 32 : 15, color + '64');
+    ellipse(ctx, x, y, selected ? 12 : 9, selected ? 12 : 9, '#182b3e', false);
+    ellipse(ctx, x, y, selected ? 12 : 9, selected ? 12 : 9, color, true, selected ? 2 : 1);
+    caption(ctx, String(index + 1), x, y + 4, { size: 10, align: 'center', color });
+    const labelX = x - 65;
+    const labelY = y + 15;
+    panel(ctx, labelX, labelY, 130, 36, { fill: '#122336ee', stroke: selected ? color : '#738a8e', radius: 4 });
+    caption(ctx, water.name, x, labelY + 15, { size: 12, align: 'center', maxWidth: 120 });
+    caption(ctx, water.id === game.water ? 'HERE' : owned ? 'OPEN' : formatCoins(water.unlockCoins), x, labelY + 29, { size: 11, color, align: 'center' });
+  });
+  ctx.restore();
+  caption(ctx, WATERS[game.mapSelected].tagline, CHART.x + 10, 528, { ...textMuted, size: 14 });
+}
+
+function drawShop(ctx, game) {
+  panel(ctx, 609, 102, 351, 435, { fill: '#0c1828f5', stroke: '#7893a1', radius: 11 });
+  caption(ctx, 'Lantern Shop', 623, 134, { ...title, size: 29 });
+  caption(ctx, formatCoins(game.coins), 946, 133, { size: 18, color: PALETTE.gold, align: 'right' });
+  const tabNames = ['Rods', 'Reels', 'Lines', 'Bait', 'Boats', 'Craft'];
+  SHOP_TABS.forEach((tab, index) => {
+    const x = SHOP_TAB_STRIP.x + index * SHOP_TAB_STRIP.w;
+    const active = tab === game.shopTab;
+    panel(ctx, x, SHOP_TAB_STRIP.y, 50, SHOP_TAB_STRIP.h, { fill: active ? '#284651' : '#172a3b', stroke: active ? PALETTE.teal : '#465f72', radius: 5 });
+    caption(ctx, tabNames[index], x + 25, 168, { size: 12, align: 'center', color: active ? PALETTE.teal : PALETTE.paper });
+  });
+  shopItems(game).forEach((item, index) => {
+    const y = SHOP_ROWS.y + SHOP_ROWS.h * index;
+    const active = game.shopRow === index;
+    const equipped = item.kind && game.gear[item.kind] === item.id;
+    const owned = game.ownedGear.includes(item.id);
+    const detail = item.cost ? Object.entries(item.cost).map(([material, amount]) => `${amount} ${material}`).join(' · ')
+      : equipped ? (item.kind === 'bait' && !owned ? formatCoins(item.price) : 'Equipped')
+        : owned ? 'Owned' : formatCoins(item.price);
+    panel(ctx, SHOP_ROWS.x, y, SHOP_ROWS.w, SHOP_ROWS.h - 5, { fill: active ? '#293845' : '#152638', stroke: active ? PALETTE.gold : '#364f61', radius: 5 });
+    caption(ctx, item.name, SHOP_ROWS.x + 12, y + 26, { size: 16 });
+    caption(ctx, detail, SHOP_ROWS.x + SHOP_ROWS.w - 10, y + 26, { size: item.cost ? 12 : 15, align: 'right', color: equipped && owned ? PALETTE.teal : PALETTE.gold });
+  });
+  const selected = shopItems(game)[game.shopRow];
+  const description = game.shopTab === 'craft'
+    ? `Scale ${game.materials.scale}   Shell ${game.materials.shell}   Star-sand ${game.materials['star-sand']}`
+    : selected?.desc;
+  if (description) caption(ctx, description, 624, 490, { ...textMuted, maxWidth: 321 });
+  caption(ctx, game.shopTab === 'craft' ? 'C / Enter craft    ·    ← / → shop tabs' : '↑ / ↓ select    Enter buy    ·    C craft', 624, 519, { size: 13, color: PALETTE.gold });
+}
+
+function drawQuests(ctx, game) {
+  panel(ctx, 24, 545, 936, 108, { fill: '#0c1828fa', stroke: '#7893a1', radius: 10 });
+  caption(ctx, 'Keeper’s Orders', 39, 572, { ...title, size: 24 });
+  const quests = questProgress(game);
+  const open = quests.filter(quest => !quest.claimed);
+  const available = open.length ? open : quests;
+  const first = game.questIndex % available.length;
+  panel(ctx, QUEST_BUTTON.x, QUEST_BUTTON.y + 3, QUEST_BUTTON.w, QUEST_BUTTON.h - 7, { fill: '#172c3d', stroke: '#495e71', radius: 5 });
+  caption(ctx, 'More  ›', 900, 566, { size: 13, color: PALETTE.gold, align: 'center' });
+  for (let i = 0; i < Math.min(3, available.length); i++) {
+    const quest = available[(first + i) % available.length];
+    const x = 38 + i * 306;
+    panel(ctx, x, 582, 296, 58, { fill: '#16283b', stroke: '#485e72', radius: 6 });
+    caption(ctx, quest.name, x + 10, 605, { size: 15 });
+    caption(ctx, formatCoins(quest.reward), x + 284, 605, { size: 14, color: PALETTE.gold, align: 'right' });
+    caption(ctx, quest.desc, x + 10, 624, { ...textMuted, size: 12, maxWidth: 223 });
+    caption(ctx, `${Math.floor(quest.current)}/${quest.target}`, x + 284, 625, { size: 12, align: 'right', color: PALETTE.teal });
+    segment(ctx, x + 10, 635, x + 10 + 276 * quest.current / quest.target, 635, PALETTE.teal, 1.5);
+  }
+}
+
+export function drawMapAndShopScreen(ctx, game) {
+  panel(ctx, 24, 102, 575, 435, { fill: '#0c1828f5', stroke: '#7893a1', radius: 11 });
+  caption(ctx, 'Archipelago Chart', 41, 135, { ...title, size: 31 });
+  caption(ctx, '1–6 / Click water', 582, 132, { ...textMuted, align: 'right' });
+  drawChart(ctx, game);
+  drawShop(ctx, game);
+  drawQuests(ctx, game);
+}
+
+export function drawCatchCard(ctx, game) {
+  const fish = game.catchCard;
+  const species = SPECIES.find(entry => entry.id === fish?.id);
+  if (!species || game.fishing.elapsed < .75) return;
+  const ink = RARITIES[fish.rarity].color;
+  panel(ctx, 390, 177, 588, 341, { fill: '#0e1b2def', stroke: ink, radius: 14, line: 2 });
+  caption(ctx, fish.rarity.toUpperCase() + ' CATCH', 419, 213, { size: 15, tracking: 2.4, color: ink });
+  if (fish.discovered) {
+    panel(ctx, 870, 194, 79, 28, { fill: '#ffd78e', stroke: null, radius: 5 });
+    caption(ctx, 'NEW!', 909, 214, { size: 14, align: 'center', color: '#201d2a', weight: 800 });
+  }
+  drawFish(ctx, species, 686, 310, 310, -.11, false, game.clock);
+  caption(ctx, species.name, 684, 385, { ...title, size: 36, align: 'center', maxWidth: 527 });
+  caption(ctx, `${fish.kg.toFixed(1)} kg    ·    ${formatCoins(fish.coins)}    ·    +1 ${fish.material}`, 684, 425, { size: 23, color: PALETTE.gold, align: 'center' });
+  caption(ctx, species.blurb, 684, 455, { ...textMuted, size: 15, align: 'center', maxWidth: 526 });
+  caption(ctx, 'Space or click to cast again', 684, 491, { size: 16, color: PALETTE.paper, align: 'center' });
+}
+
+export function drawHelpOverlay(ctx) {
+  ctx.fillStyle = '#040b16b5';
+  ctx.fillRect(0, 86, 1280, 579);
+  panel(ctx, 130, 112, 863, 530, { fill: '#0f1e2e', stroke: PALETTE.gold, radius: 15, line: 1.6 });
+  caption(ctx, 'The Keeper’s Guide', 168, 177, { ...title, size: 43, color: PALETTE.gold });
+  caption(ctx, 'H / Esc to close', 956, 169, { ...textMuted, size: 15, align: 'right' });
+  const instructions = [
+    ['Aim and cast', 'Aim with the mouse or ← / →. Hold Space or the mouse, then release.'],
+    ['Strike on the bite', 'A small dip is a nibble. Press Space or click when STRIKE! appears.'],
+    ['Work the line', 'Hold to reel. Sweet tension tires the fish. Release when it runs.'],
+    ['Adjust the drag', 'Q eases drag. E increases it for speed at the cost of tension.'],
+    ['Open new waters', 'Tab opens the chart and shop. Choose a water or press 1–6.'],
+    ['Journal and sound', 'J opens discoveries. B cycles bait. A toggles ambience. M mutes all sound.'],
+  ];
+  instructions.forEach(([name, detail], index) => {
+    const y = 230 + 59 * index;
+    segment(ctx, 170, y - 27, 954, y - 27, '#405a68');
+    caption(ctx, name, 170, y, { ...title, size: 22 });
+    caption(ctx, detail, 170, y + 25, { size: 16, color: PALETTE.muted, maxWidth: 781 });
+  });
+}

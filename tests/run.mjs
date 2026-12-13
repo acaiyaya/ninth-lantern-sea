@@ -1,0 +1,603 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { FIELD, MATERIALS, STEP } from '../game/src/config.js';
+import { createSeededRandom, hashStringToSeed, pickWeighted } from '../game/src/random.js';
+import { RARITIES, SPECIES, speciesInWater, speciesWeight, rollSpecies, rollWeightKg, priceForCatch } from '../game/src/species.js';
+import { WATERS, TIMES_OF_DAY, WEATHERS, biteRateFor, tideForDay } from '../game/src/waters.js';
+import { BAITS, BOATS, LINES, REELS, RECIPES, RODS, applyPurchase, canAfford, craftLure, equippedGear, shopCatalog } from '../game/src/gear.js';
+import { QUESTS, completedQuests, questProgress } from '../game/src/quests.js';
+import { catchValue, dayWorth, formatCoins, sellAll } from '../game/src/economy.js';
+import {
+  chargePower, createFishingState, fishingStep, releaseCast, reelStep, resetFishing, scheduleBite,
+  setDrag, startCharge, strike, surgeStatus, tensionZone,
+} from '../game/src/fishing.js';
+import { createJournal, recordCatch, discoveredCount, journalGridCells, bestCatch } from '../game/src/journal.js';
+import { stageShot } from '../game/src/shots.js';
+import { advanceVoyage, CASTS_PER_PHASE, createVoyage, landCatch } from '../game/src/voyage.js';
+import { boot, paintGame } from '../game/src/main.js';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+let assertions = 0;
+const equal = (...args) => { assertions++; assert.equal(...args); };
+const same = (...args) => { assertions++; assert.deepEqual(...args); };
+const ok = (...args) => { assertions++; assert.ok(...args); };
+const range = (value, low, high, message) => ok(Number.isFinite(value) && value >= low && value <= high, message);
+
+function unique(items, describe) {
+  equal(new Set(items).size, items.length, describe);
+}
+
+function block(label, check) {
+  const before = assertions;
+  check();
+  console.log(`  ${label} (${assertions - before})`);
+}
+
+function testSpeciesAndWaters() {
+  equal(SPECIES.length, 48);
+  equal(WATERS.length, 6);
+  unique(SPECIES.map(fish => fish.id), 'species ids');
+  unique(SPECIES.map(fish => fish.name), 'species names');
+  unique(WATERS.map(water => water.id), 'water ids');
+  unique(WATERS.map(water => water.name), 'water names');
+  equal(WATERS[0].unlockCoins, 0);
+  same(TIMES_OF_DAY, ['dusk', 'midnight', 'pre-dawn', 'dawn']);
+  equal(WEATHERS.length, 5);
+  let lastPrice = -1;
+  let lastDifficulty = 0;
+  for (const water of WATERS) {
+    equal(speciesInWater(water.id).length, 8, water.id);
+    equal(speciesInWater(water).length, 8, water.id);
+    ok(water.unlockCoins > lastPrice);
+    ok(water.difficulty > lastDifficulty);
+    range(water.mapX, 0, 1);
+    range(water.mapY, 0, 1);
+    lastPrice = water.unlockCoins;
+    lastDifficulty = water.difficulty;
+    for (const weather of WEATHERS) {
+      const tide = tideForDay(11);
+      const rate = biteRateFor(water, 'dusk', weather, tide);
+      range(rate, .55, 2.25);
+      ok(biteRateFor(water, 'dusk', weather, tide, .25) > rate);
+      same(tide, tideForDay(11));
+    }
+  }
+  same(Object.keys(RARITIES).map(rarity => SPECIES.filter(fish => fish.rarity === rarity).length), [18, 12, 6, 6, 6]);
+  const rng = createSeededRandom(81);
+  for (const fish of SPECIES) {
+    ok(fish.minKg > 0 && fish.maxKg > fish.minKg, fish.id);
+    ok(fish.basePrice > 0 && Number.isFinite(fish.basePrice));
+    for (const color of Object.values(fish.colors)) ok(/^#[\da-f]{6}$/i.test(color));
+    ok(['fork', 'fan', 'ribbon', 'spade'].includes(fish.shape.tail));
+    ok(['spots', 'stripes', 'stars', 'bands', 'plain'].includes(fish.shape.pattern));
+    ok(fish.times.every(time => TIMES_OF_DAY.includes(time)));
+    ok(fish.weathers.every(weather => WEATHERS.includes(weather)));
+    for (const stat of Object.values(fish.fight)) range(stat, .5, 2, fish.id);
+    range(fish.shape.length, .6, 2);
+    range(fish.shape.depth, .5, 1.5);
+    ok(fish.blurb.length > 24);
+    const time = fish.times[0];
+    const weather = fish.weathers[0];
+    ok(speciesWeight(fish, time, weather, .5, 1, .2) > 0, fish.id);
+    const pool = speciesInWater(fish.water);
+    const weights = pool.map(candidate => speciesWeight(candidate, time, weather, .5, 1, .2));
+    const index = pool.indexOf(fish);
+    const fraction = (weights.slice(0, index).reduce((sum, weight) => sum + weight, 0) + weights[index] / 2)
+      / weights.reduce((sum, weight) => sum + weight, 0);
+    equal(rollSpecies(() => fraction, fish.water, time, weather, .5, 1, .2), fish, fish.id + ' is obtainable');
+    for (let trial = 0; trial < 5; trial++) range(rollWeightKg(rng, fish), fish.minKg, fish.maxKg, fish.id);
+    ok(priceForCatch(fish, fish.maxKg) >= priceForCatch(fish, fish.minKg));
+  }
+  const boss = SPECIES.at(-1);
+  equal(boss.name, 'The Ninth Lantern Leviathan');
+  for (const time of TIMES_OF_DAY) {
+    for (const weather of WEATHERS) {
+      equal(speciesWeight(boss, time, weather, 1, 1.25) > 0, time === 'midnight' && weather === 'aurora');
+    }
+  }
+  const rare = SPECIES.find(fish => fish.rarity === 'rare');
+  const weight = (bait, distance, tide) => speciesWeight(rare, rare.times[0], rare.weathers[0], bait, distance, tide);
+  ok(weight(0, .9, 0) > weight(0, .2, 0));
+  ok(weight(.5, .9, 0) > weight(0, .9, 0));
+  ok(weight(.5, .9, .2) > weight(.5, .9, 0));
+}
+
+function testGearQuestsAndEconomy() {
+  same([RODS.length, REELS.length, LINES.length, BAITS.length, BOATS.length], [5, 4, 4, 6, 4]);
+  for (const [group, stats] of [[RODS, ['reach', 'strike', 'flex']], [REELS, ['speed', 'control']], [LINES, ['strength']], [BAITS, ['bite', 'rarity', 'strike']], [BOATS, ['stability']]]) {
+    for (const [index, item] of group.entries()) {
+      ok(item.price > 0);
+      ok(item.desc.length > 10);
+      if (!index) continue;
+      ok(item.price > group[index - 1].price);
+      for (const stat of stats) ok(item[stat] > group[index - 1][stat], stat);
+    }
+  }
+  unique(shopCatalog().map(item => item.id), 'gear ids');
+  equal(RECIPES.length, 3);
+  unique(RECIPES.map(recipe => recipe.id), 'recipe ids');
+  for (const recipe of RECIPES) {
+    ok(BAITS.some(bait => bait.id === recipe.id));
+    for (const [material, amount] of Object.entries(recipe.cost)) {
+      ok(MATERIALS.includes(material));
+      ok(Number.isInteger(amount) && amount > 0);
+    }
+  }
+  const voyage = createVoyage();
+  const shopRod = shopCatalog().find(item => item.id === 'copper');
+  equal(canAfford(voyage, shopRod), false);
+  equal(applyPurchase(voyage, shopRod), voyage);
+  const bought = applyPurchase({ ...voyage, coins: 300 }, shopRod);
+  equal(bought.gear.rod, shopRod.id);
+  equal(bought.coins, 300 - shopRod.price);
+  ok(bought.ownedGear.includes(shopRod.id));
+  equal(applyPurchase(bought, shopRod).coins, bought.coins);
+  const bait = shopCatalog().find(item => item.id === 'shrimp');
+  const baitBought = applyPurchase(bought, bait);
+  equal(baitBought.baitStock[bait.id], bait.pack);
+  equal(applyPurchase(baitBought, bait).baitStock[bait.id], bait.pack * 2);
+  for (const recipe of RECIPES) {
+    equal(craftLure(voyage, recipe), voyage);
+    const crafted = craftLure({ ...voyage, materials: { scale: 10, shell: 10, 'star-sand': 10 } }, recipe);
+    equal(crafted.gear.bait, recipe.id);
+    equal(crafted.baitStock[recipe.id], 4);
+    for (const [material, cost] of Object.entries(recipe.cost)) equal(crafted.materials[material], 10 - cost);
+  }
+  equal(QUESTS.length, 12);
+  unique(QUESTS.map(quest => quest.id), 'quest ids');
+  for (const quest of QUESTS) {
+    ok(quest.target > 0);
+    ok(quest.reward > 0);
+  }
+  equal(questProgress(voyage).length, 12);
+  equal(completedQuests(voyage).length, 0);
+  const fish = SPECIES[0];
+  const landed = { id: fish.id, name: fish.name, rarity: fish.rarity, kg: 2, coins: 42 };
+  const rewards = landCatch(voyage, landed);
+  same(rewards.map(quest => quest.id), ['first-light']);
+  equal(voyage.stats.caught, 1);
+  equal(voyage.materials.scale, 1);
+  equal(voyage.coins, 60 + 42 + 45);
+  equal(completedQuests(voyage).length, 0);
+  equal(dayWorth(voyage.log), 42);
+  equal(dayWorth([{ coins: 23 }, { coins: 45 }, { coins: 10 }]), 78);
+  equal(dayWorth([]), 0);
+  equal(formatCoins(4280), '◉ 4,280');
+  equal(formatCoins(0), '◉ 0');
+  equal(catchValue(fish, 2), 42);
+  equal(catchValue(fish, 4), 84);
+  ok(catchValue({ ...fish, rarity: 'rare' }, 2) > catchValue(fish, 2));
+  equal(catchValue(fish, 2, 2), 84);
+  const sale = sellAll({ ...voyage, hold: [landed, landed] });
+  equal(sale.coins, voyage.coins + 84);
+  same(sale.hold, []);
+  for (let cast = 0; cast < CASTS_PER_PHASE * TIMES_OF_DAY.length + 1; cast++) {
+    advanceVoyage(voyage);
+    equal(voyage.time, TIMES_OF_DAY[Math.floor(cast / CASTS_PER_PHASE) % 4]);
+    equal(voyage.day, 1 + Math.floor(cast / (CASTS_PER_PHASE * 4)));
+  }
+  same(voyage.log, []);
+}
+
+function testRandom() {
+  const first = createSeededRandom(437);
+  const second = createSeededRandom(437);
+  const different = createSeededRandom(438);
+  let total = 0;
+  let differences = 0;
+  for (let i = 0; i < 1000; i++) {
+    const value = first();
+    equal(value, second());
+    ok(value >= 0 && value < 1);
+    total += value;
+    differences += value !== different();
+  }
+  range(total / 1000, .475, .525);
+  ok(differences > 995);
+  equal(hashStringToSeed('lantern'), hashStringToSeed('lantern'));
+  ok(hashStringToSeed('lantern') !== hashStringToSeed('reef'));
+  equal(pickWeighted(first, []), undefined);
+  equal(pickWeighted(first, [{ weight: -1 }]), undefined);
+  const sample = ['a', 'b', 'c', 'd'];
+  const weights = [1, 3, 6, 0];
+  const rng = createSeededRandom(3521);
+  const counts = [0, 0, 0, 0];
+  for (let i = 0; i < 10000; i++) counts[sample.indexOf(pickWeighted(rng, sample, key => weights[sample.indexOf(key)]))]++;
+  range(counts[0], 870, 1130);
+  range(counts[1], 2800, 3200);
+  range(counts[2], 5800, 6200);
+  equal(counts[3], 0);
+}
+
+function toBite(seed, water = WATERS[0], chosen) {
+  const state = createFishingState(seed);
+  startCharge(state);
+  releaseCast(state, .83, .71);
+  scheduleBite(state, water, 'midnight', 'aurora', tideForDay(seed), equippedGear({}));
+  if (chosen) state.fish = chosen;
+  fishingStep(state, state.waitTime, false);
+  return state;
+}
+
+function testFishing() {
+  const seed = 739;
+  let state = createFishingState(seed);
+  equal(state.phase, 'idle');
+  releaseCast(state, .66);
+  equal(state.phase, 'idle');
+  startCharge(state);
+  equal(state.phase, 'charging');
+  ok(chargePower(.5) > chargePower(.2));
+  ok(chargePower(1) < chargePower(.5));
+  let distance = 0;
+  for (let i = 2; i <= 16; i++) {
+    const power = i / 16;
+    releaseCast(state, power, .65);
+    equal(state.phase, 'casting');
+    ok(state.castDistance > distance);
+    distance = state.castDistance;
+    resetFishing(state);
+    startCharge(state);
+  }
+  releaseCast(state, .5, 2);
+  equal(state.aim, 1);
+  scheduleBite(state, WATERS[0], 'dusk', 'clear', tideForDay(seed));
+  equal(state.phase, 'waiting');
+  ok(state.nibbleTime < state.waitTime);
+  strike(state);
+  equal(state.phase, 'escaped');
+  equal(state.cause, 'early');
+
+  state = toBite(seed);
+  equal(state.phase, 'bite');
+  fishingStep(state, state.biteWindow - .012, false);
+  equal(state.phase, 'bite');
+  strike(state);
+  equal(state.phase, 'reeling');
+  const late = toBite(seed);
+  fishingStep(late, late.biteWindow + .001, false);
+  equal(late.phase, 'escaped');
+  equal(late.cause, 'late');
+  const upgraded = createFishingState(seed);
+  scheduleBite(upgraded, WATERS[0], 'dusk', 'clear', tideForDay(seed), equippedGear({ rod: 'lantern', bait: 'star-lure' }));
+  ok(upgraded.biteWindow > state.biteWindow);
+  setDrag(state, -1);
+  equal(state.drag, .25);
+  setDrag(state, -1);
+  equal(state.drag, .25);
+  setDrag(state, 1);
+  equal(state.drag, .5);
+  same([12, 56, 82, 94].map(tensionZone), ['slack', 'sweet', 'strain', 'danger']);
+
+  let smartWins = 0;
+  let broken = 0;
+  for (let i = 0; i < 96; i++) {
+    const water = WATERS[i % WATERS.length];
+    const fish = speciesInWater(water.id)[i % 3];
+    const smart = toBite(i, water, fish);
+    strike(smart);
+    let sawWarning = false;
+    for (let step = 0; step < 5400 && smart.phase === 'reeling'; step++) {
+      const surge = surgeStatus(smart);
+      sawWarning ||= surge === 'warning';
+      reelStep(smart, STEP, smart.tension < 70 && !surge);
+    }
+    if (smart.phase === 'caught') {
+      smartWins++;
+      equal(smart.result.id, fish.id);
+      range(smart.result.kg, fish.minKg, fish.maxKg);
+      equal(smart.result.coins, priceForCatch(fish, smart.result.kg));
+    }
+    ok(sawWarning, 'at least one visible surge warning');
+
+    const mash = toBite(i, WATERS.at(-1), SPECIES.at(-1));
+    strike(mash);
+    for (let step = 0; step < 5400 && mash.phase === 'reeling'; step++) reelStep(mash, STEP, true);
+    broken += mash.phase === 'linebreak';
+    const idle = toBite(i, water, fish);
+    strike(idle);
+    for (let step = 0; step < 5400 && idle.phase === 'reeling'; step++) reelStep(idle, STEP, false);
+    ok(['reeling', 'escaped'].includes(idle.phase));
+    range(idle.distance, 0, idle.maxDistance);
+    range(idle.tension, 0, 112);
+    range(idle.stamina, 0, 1);
+  }
+  ok(smartWins >= 92, `smart policy landed ${smartWins}/96 common fish`);
+  ok(broken >= 77, `mashing broke ${broken}/96 lines against the Leviathan`);
+
+  const rng = createSeededRandom(99182);
+  let randomState;
+  const randomSteps = 200000;
+  const outcomes = new Set();
+  for (let step = 0; step < randomSteps; step++) {
+    if (!randomState || randomState.phase !== 'reeling') {
+      if (randomState) outcomes.add(randomState.phase);
+      const fish = SPECIES[Math.floor(rng() * SPECIES.length)];
+      randomState = toBite(step * 57, WATERS.find(water => water.id === fish.water), fish);
+      strike(randomState);
+    }
+    reelStep(randomState, .002 + rng() * .037, rng() < (step % 1800 < 650 ? .12 : step % 1800 < 1230 ? .50 : .90), .25 + rng() * .75);
+    const { tension, distance, maxDistance, stamina, wear } = randomState;
+    if (!(Number.isFinite(tension) && tension >= 0 && tension <= 112
+      && Number.isFinite(distance) && distance >= 0 && distance <= maxDistance
+      && Number.isFinite(stamina) && stamina >= 0 && stamina <= 1
+      && Number.isFinite(wear) && wear >= 0 && wear <= 1)) {
+      assert.fail(`Invalid reeling values at random step ${step}`);
+    }
+    assertions++;
+  }
+  ok(outcomes.has('caught'));
+  ok(outcomes.has('linebreak'));
+  ok(outcomes.has('escaped'));
+}
+
+function testJournalAndShots() {
+  let journal = createJournal();
+  equal(discoveredCount(journal), 0);
+  equal(bestCatch(journal), null);
+  equal(journalGridCells(journal).length, 48);
+  const small = { id: SPECIES[0].id, kg: 1, coins: 21 };
+  const largest = { id: SPECIES[0].id, kg: 2.2, coins: 46 };
+  const other = { id: SPECIES[1].id, kg: 1.7, coins: 33 };
+  journal = recordCatch(journal, small);
+  journal = recordCatch(journal, largest);
+  journal = recordCatch(journal, other);
+  equal(discoveredCount(journal), 2);
+  same(bestCatch(journal), largest);
+  same(journalGridCells(journal)[0].entry, { count: 2, bestKg: 2.2 });
+  equal(journalGridCells(journal)[2].entry, null);
+
+  const shotManifest = JSON.parse(readFileSync(join(root, 'shots.json'), 'utf8'));
+  same(shotManifest.map(shot => shot.name), ['1-cover.jpg', '2-cast.jpg', '3-journal.jpg', '4-map.jpg']);
+  const withoutRng = game => ({ ...game, fishing: { ...game.fishing, rng: null } });
+  for (const entry of shotManifest) {
+    const query = new URLSearchParams(entry.query);
+    const name = query.get('shot');
+    const seed = Number(query.get('seed'));
+    const first = stageShot(name, createVoyage(seed));
+    const second = stageShot(name, createVoyage(seed));
+    same(withoutRng(first), withoutRng(second), name);
+    ok(first.clock > 0);
+    ok(first.particles.length > 0);
+    ok(first.fishing.fish);
+    equal(first.log.length, name === 'cast' ? 9 : 17);
+    equal(dayWorth(first.log), name === 'cast' ? 1940 : 4280);
+    equal(first.screen, name === 'journal' || name === 'map' ? name : 'play');
+    if (name === 'journal') equal(discoveredCount(first.journal), 34);
+    if (name === 'cover') {
+      equal(first.fishing.fish.id, 'ninth-leviathan');
+      equal(first.weather, 'aurora');
+      equal(first.time, 'midnight');
+      equal(first.fishing.tension, 86);
+      equal(first.fishing.stamina, .35);
+      equal(surgeStatus(first.fishing), 'warning');
+    }
+    if (name === 'cast') {
+      equal(first.time, 'dawn');
+      equal(first.water, 'reef');
+      equal(first.fishing.phase, 'bite');
+    }
+  }
+  const unstaged = createVoyage();
+  equal(stageShot('unrecognized', unstaged), unstaged);
+  equal(unstaged.screen, 'title');
+}
+
+function tracingContext() {
+  const labels = [];
+  const curveMethods = [
+    'arc', 'beginPath', 'bezierCurveTo', 'clip', 'closePath', 'ellipse', 'fill', 'fillRect', 'lineTo', 'moveTo',
+    'quadraticCurveTo', 'restore', 'rotate', 'roundRect', 'save', 'scale', 'setLineDash', 'stroke', 'translate',
+  ];
+  const ctx = Object.fromEntries(curveMethods.map(method => [method, (...args) => {
+    if (args.some(value => typeof value === 'number' && !Number.isFinite(value))) throw new Error(method + ' drew a non-finite coordinate');
+  }]));
+  const createGradient = () => ({ addColorStop() {} });
+  ctx.createLinearGradient = createGradient;
+  ctx.createRadialGradient = createGradient;
+  ctx.fillText = value => labels.push(value);
+  return { ctx, labels };
+}
+
+function testCanvasAndControls() {
+  const stages = {
+    cover: ['IT RUNS — EASE OFF!', '86%', '35%', 'The Ninth Lantern Leviathan'],
+    cast: ['STRIKE!', 'SET THE HOOK', '← / → aim   ·   Space to cast'],
+    journal: ['Lantern Journal', '34 of 48 species', 'BEST CATCH'],
+    map: ['Archipelago Chart', 'Lantern Shop', 'Keeper’s Orders', 'Abyss Trench'],
+  };
+  for (const [name, expected] of Object.entries(stages)) {
+    const { ctx, labels } = tracingContext();
+    const shot = stageShot(name, createVoyage(9));
+    paintGame(ctx, shot);
+    ok(labels.includes('Catch Log'));
+    ok(labels.includes('BAIT'));
+    ok(labels.includes('DAY WORTH'));
+    ok(labels.includes(name === 'cast' ? 'Caught 9' : 'Caught 17'));
+    ok(labels.includes(name === 'cast' ? '◉ 1,940' : '◉ 4,280'));
+    for (const label of expected) ok(labels.includes(label), name + ' did not draw ' + label);
+  }
+
+  const { ctx, labels } = tracingContext();
+  const timers = [];
+  const handlers = new Map();
+  const canvas = { getContext: () => ctx, addEventListener() {} };
+  const status = { textContent: '' };
+  const fakeBrowser = {
+    document: { querySelector: selector => selector === '#game' ? canvas : status },
+    location: { search: '?seed=9' },
+    localStorage: { getItem: () => '{}', setItem() {} },
+    requestAnimationFrame: callback => timers.push(callback),
+    window: { addEventListener: (event, handler) => handlers.set(event, handler) },
+  };
+  let milliseconds = 0;
+  function frames(count) {
+    for (let frame = 0; frame < count; frame++) {
+      labels.length = 0;
+      timers.shift()(milliseconds += 1000 / 60);
+    }
+  }
+  const key = (event, code) => handlers.get(event)({ code, preventDefault() {} });
+  const press = code => {
+    key('keydown', code);
+    frames(1);
+    key('keyup', code);
+    frames(1);
+  };
+  const oldGlobals = Object.fromEntries(Object.keys(fakeBrowser).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  for (const [name, value] of Object.entries(fakeBrowser)) Object.defineProperty(globalThis, name, { value, configurable: true });
+  try {
+    boot();
+    equal(canvas.width, 1280);
+    equal(canvas.height, 720);
+    ok(labels.includes('Begin fishing'));
+    frames(1);
+    press('Space');
+    ok(labels.includes('AIM THE CAST'));
+    key('keydown', 'Space');
+    frames(39);
+    ok(labels.includes('CAST POWER'));
+    key('keyup', 'Space');
+    frames(1);
+    ok(labels.includes('CAST AWAY'));
+    for (let frame = 0; frame < 480 && !labels.includes('STRIKE!'); frame++) frames(1);
+    ok(labels.includes('STRIKE!'));
+    key('keydown', 'Space');
+    frames(1);
+    ok(labels.includes('LINE TENSION'));
+    let holding = true;
+    for (let frame = 0; frame < 2200 && !labels.includes('Caught 1'); frame++) {
+      const tensionLabel = labels.find(label => /^\d+%$/.test(label));
+      const tension = Number.parseInt(tensionLabel, 10);
+      const reel = tension < 70 && !labels.includes('IT RUNS — EASE OFF!');
+      if (reel !== holding) {
+        key(reel ? 'keydown' : 'keyup', 'Space');
+        holding = reel;
+      }
+      frames(1);
+    }
+    ok(labels.includes('Caught 1'));
+    frames(60);
+    ok(labels.some(label => label.endsWith(' CATCH')));
+    press('KeyJ');
+    ok(labels.includes('1 of 48 species'));
+    press('Tab');
+    ok(labels.includes('Archipelago Chart'));
+    press('KeyC');
+    ok(labels.includes('Mirror Spoon'));
+  } finally {
+    for (const [name, descriptor] of Object.entries(oldGlobals)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+  timers.length = 0;
+  fakeBrowser.location.search = '?shot=cover&seed=9';
+  runInNewContext(readFileSync(join(root, 'game/vendor/offline.js'), 'utf8'), { ...fakeBrowser, URLSearchParams });
+  equal(fakeBrowser.window.__shotReady, undefined);
+  frames(1);
+  equal(fakeBrowser.window.__shotReady, true);
+  equal(status.textContent, 'cover scene ready');
+  ok(labels.includes('Caught 17'));
+}
+
+function listFiles(directory, prefix = '') {
+  return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry => {
+    const path = join(prefix, entry.name);
+    return entry.isDirectory() ? listFiles(join(directory, entry.name), path) : [path];
+  });
+}
+
+function testOfflineAndPackaging() {
+  const game = join(root, 'game');
+  const files = listFiles(game);
+  same([FIELD.width, FIELD.height], [1280, 720]);
+  for (const file of files) {
+    const fullPath = join(game, file);
+    const body = readFileSync(fullPath, 'utf8');
+    ok(!/https?:/i.test(body), file + ' references a remote URL');
+    const imports = body.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/g);
+    for (const match of imports) {
+      const specifier = match[1] ?? match[2];
+      const local = /^(\.\.?\/)/.test(specifier);
+      ok(local || specifier.startsWith('data:'), file + ' imports ' + specifier);
+      if (local) ok(existsSync(resolve(dirname(fullPath), specifier)), specifier + ' exists');
+    }
+  }
+  const bundleCheck = spawnSync(process.execPath, ['tools/sync-offline.mjs', '--check'], { cwd: root, encoding: 'utf8' });
+  equal(bundleCheck.status, 0, bundleCheck.stderr);
+  const screenshots = join(root, 'screenshots');
+  const images = existsSync(screenshots) ? listFiles(screenshots).filter(file => !file.startsWith('.')) : [];
+  if (images.length) {
+    range(images.length, 3, 4);
+    for (const file of images) {
+      const path = join(screenshots, file);
+      range(statSync(path).size, 8, 262144, file);
+      const bytes = readFileSync(path);
+      const png = bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+      const jpeg = bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'));
+      ok(png || jpeg, file + ' has valid image magic');
+    }
+  } else {
+    console.log('    Screenshot count, format, and size skipped because no renders are present.');
+  }
+  const outputs = [mkdtempSync(join(tmpdir(), 'lantern-dossier-a-')), mkdtempSync(join(tmpdir(), 'lantern-dossier-b-'))];
+  try {
+    for (const output of outputs) {
+      const logPath = join(output, '.run-log');
+      const log = openSync(logPath, 'w');
+      let result;
+      try {
+        result = spawnSync(process.execPath, ['main.ts'], {
+          cwd: root, env: { ...process.env, MAKEFUN_OUTPUT_DIR: output }, stdio: ['ignore', log, log],
+        });
+      } finally {
+        closeSync(log);
+      }
+      const message = readFileSync(logPath, 'utf8');
+      rmSync(logPath);
+      equal(result.error, undefined);
+      equal(result.status, images.length ? 0 : 1, message);
+      if (!images.length) {
+        ok(message.includes('holds no image'), message);
+        equal(existsSync(join(output, 'dossier.json')), false);
+      }
+      same(listFiles(join(output, 'game')), files);
+      for (const file of files) same(readFileSync(join(output, 'game', file)), readFileSync(join(game, file)));
+    }
+    const [first, second] = outputs;
+    const copied = listFiles(first);
+    same(copied, listFiles(second));
+    for (const file of copied) same(readFileSync(join(first, file)), readFileSync(join(second, file)), file);
+    if (images.length) {
+      ok(copied.includes('dossier.json'));
+      const dossier = JSON.parse(readFileSync(join(first, 'dossier.json'), 'utf8'));
+      equal(dossier.schema, 'makefun/dossier/v1');
+      equal(dossier.images.length, images.length);
+    } else {
+      console.log('    Compared both copied trees. Dossier byte comparison awaits the final renders.');
+    }
+  } finally {
+    for (const output of outputs) rmSync(output, { recursive: true, force: true });
+  }
+}
+
+try {
+  block('Species and waters', testSpeciesAndWaters);
+  block('Gear, quests, voyage, and economy', testGearQuestsAndEconomy);
+  block('Randomness and weighted rolls', testRandom);
+  block('Fishing simulation and timing', testFishing);
+  block('Journal and deterministic stages', testJournalAndShots);
+  block('Canvas labels, keyboard flow, and direct-open entry', testCanvasAndControls);
+  block('Offline sources and submission packaging', testOfflineAndPackaging);
+  console.log(`Passed ${assertions.toLocaleString('en-US')} assertions.`);
+} catch (error) {
+  console.error(`Failed after ${assertions.toLocaleString('en-US')} assertions.`);
+  console.error(error);
+  process.exitCode = 1;
+}

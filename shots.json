@@ -1,0 +1,6 @@
+[
+  { "name": "1-cover.jpg", "query": "?shot=cover&seed=9" },
+  { "name": "2-cast.jpg", "query": "?shot=cast&seed=9" },
+  { "name": "3-journal.jpg", "query": "?shot=journal&seed=9" },
+  { "name": "4-map.jpg", "query": "?shot=map&seed=9" }
+]
