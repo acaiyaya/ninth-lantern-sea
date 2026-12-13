@@ -31,7 +31,7 @@ Open `game/index.html` in desktop Chrome to play offline. To serve the game loca
 | Cycle bait in stock | B | |
 | Open journal and select a species | J, then arrow keys | Click Journal, then a species |
 | Open chart and shop | Tab | Click Chart & shop |
-| Sail to or unlock a water | 1–6 on the chart | Click a water on the chart |
+| Sail to or unlock a water | 1–6 between casts to sail to open waters, or on the chart to unlock them | Click a water on the chart |
 | Browse shop tabs and rows | Left / Right for tabs, Up / Down for rows | Click a tab |
 | Buy or equip an item | Enter | Click its shop row |
 | Open crafting and make a lure | C opens crafting, then C or Enter crafts the selected recipe | Click Craft, then a recipe |
@@ -43,9 +43,13 @@ Open `game/index.html` in desktop Chrome to play offline. To serve the game loca
 
 The HUD counts fish landed today and shows their sale total as **Day Worth**. Each fish sells automatically when you land it and gives a crafting material. The **Catch Log** lists the four most recent fish from the current day with their weights and sale prices. **Coins** is your spendable balance, which also includes order rewards and reflects purchases.
 
-Time advances every four casts through dusk, midnight, pre-dawn, and dawn. After sixteen casts, the following cast begins a new day and clears the catch log and Day Worth. The chart shows today’s tide bonus and the weather for the next time of day. Spend coins to unlock waters or buy shop gear. Buying gear equips it immediately, and you can re-equip owned gear for free. Purchased or crafted bait is used one per cast. Lantern Bread is always available.
+Time advances every four casts through dusk, midnight, pre-dawn, and dawn. After four casts at dawn, the next cast begins a new day, briefly shows yesterday’s sale total, and clears the catch log and Day Worth. Your coins and journal carry over. The chart shows today’s tide bonus and the weather for the next time of day. Spend coins to unlock waters or buy shop gear. Buying gear equips it immediately, and you can re-equip owned gear for free. Purchased or crafted bait is used one per cast. Lantern Bread is always available.
 
 The browser saves your journal, coins, unlocked waters, gear, bait, materials, Keeper’s Orders, and sound settings between sessions.
+
+## Balance
+
+In a simulation of 2,400 Candlewake Reef catches with starting gear, the median sale was **41 coins per catch**. From fish sales alone, the median voyage could afford Glassbell Shoals (180 coins) after **4 landed catches** or the Copper Guide rod upgrade (105 coins) after **3**.
 
 ## Development
 

@@ -1,3 +1,9 @@
+import { clamp, lerp } from './config.js';
+import { MAX_TENSION, TENSION_THRESHOLDS } from './fishing.js';
+import { RARITIES } from './species.js';
+
+const rarityOrder = Object.keys(RARITIES);
+
 export function createAudio() {
   let context;
   let master;
@@ -46,7 +52,7 @@ export function createAudio() {
     oscillator.stop(t + duration + .01);
   }
 
-  function event(name) {
+  function event(name, rarity) {
     switch (name) {
       case 'cast': tone(173, 685, .19, .19, 'triangle'); break;
       case 'splash':
@@ -59,24 +65,31 @@ export function createAudio() {
         tone(1120, 565, .13, .21, 'sine', .065);
         break;
       case 'hook': tone(210, 403, .105, .19, 'triangle'); break;
-      case 'warning': tone(138, 211, .22, .15, 'triangle'); break;
+      case 'warning': tone(960, 410, .065, .19, 'triangle'); break;
       case 'linebreak': tone(400, 39, .27, .2, 'sawtooth'); break;
       case 'escaped': tone(233, 116, .22, .13, 'triangle'); break;
-      case 'caught':
-        [392, 494, 587, 784, 988].forEach((note, index) => tone(note, note, .39, .15, 'sine', index * .083));
+      case 'caught': {
+        const pitch = 2 ** (Math.max(0, rarityOrder.indexOf(rarity)) / 6);
+        [392, 494, 587, 784, 988].forEach((note, index) => {
+          const frequency = note * pitch;
+          tone(frequency, frequency, .39, .15, 'sine', index * .083);
+        });
         break;
+      }
       case 'purchase': tone(466, 698, .14, .16, 'triangle'); break;
     }
   }
 
   function reel(time, tension, holding) {
-    if (!holding) return;
-    if (time - lastReel >= .105) {
+    if (!context || muted) return;
+    if (holding && time - lastReel >= .105) {
       tone(290 + tension * 3, 165, .042, .11, 'triangle');
       lastReel = time;
     }
-    if (tension >= 79 && time - lastCreak >= .31) {
-      tone(72 + tension * 1.5, 78, .13, .075, 'sawtooth');
+    const strain = TENSION_THRESHOLDS.strain;
+    const load = clamp((tension - strain) / (MAX_TENSION - strain), 0, 1);
+    if (tension >= strain && time - lastCreak >= lerp(.40, .16, load)) {
+      tone(lerp(155, 245, load), lerp(76, 125, load), .12, lerp(.055, .085, load), 'sawtooth');
       lastCreak = time;
     }
   }

@@ -4,7 +4,7 @@ import { CATCH_CARD_DELAY } from './fishing.js';
 import { BAITS, RECIPES, shopCatalog } from './gear.js';
 import { bestCatch, discoveredCount, journalGridCells } from './journal.js';
 import { questProgress } from './quests.js';
-import { RARITIES, SPECIES } from './species.js';
+import { RARITIES, SPECIES, speciesInWater } from './species.js';
 import { nextWeather } from './voyage.js';
 import { WATERS } from './waters.js';
 import { caption, ellipse, glow, panel, polygon, segment, star } from './canvas.js';
@@ -20,11 +20,16 @@ const SIDEBAR = { x: 977, y: 103, w: 275, h: 329 };
 
 const title = { font: FONT.title, weight: 600 };
 const textMuted = { color: PALETTE.muted, size: 13 };
+const chartSpecies = WATERS.map(water => {
+  const species = speciesInWater(water);
+  const rarity = Object.keys(RARITIES).findLast(rank => species.some(fish => fish.rarity === rank));
+  return `${species.length} species · up to ★ ${rarity[0].toUpperCase()}${rarity.slice(1)}`;
+});
 
 export function chartNode(water) {
   const x = CHART.x + 32 + water.mapX * (CHART.w - 60);
   const y = CHART.y + 18 + water.mapY * (CHART.h - 70);
-  return { x, y, label: { x: x - 65, y: y + 15, w: 130, h: 36 } };
+  return { x, y, label: { x: x - 65, y: y + 15, w: 130, h: 48 } };
 }
 
 export function shopItems(game) {
@@ -154,6 +159,7 @@ export function drawJournalScreen(ctx, game) {
     });
     drawFish(ctx, species, x + 53, y + 24, 60, -.06, false, 0, entry ? '' : '#37495b');
     if (entry) {
+      caption(ctx, `×${entry.count}`, x + 101, y + 13, { size: 11, align: 'right', color: PALETTE.paper });
       caption(ctx, species.name.replace('The Ninth Lantern ', 'Ninth '), x + 53, y + 49, { size: 12, align: 'center', color: ink, maxWidth: 99 });
     } else {
       caption(ctx, '—', x + 53, y + 48, { size: 12, align: 'center', color: '#8babb1' });
@@ -230,8 +236,9 @@ function drawChart(ctx, game) {
     ellipse(ctx, x, y, selected ? 12 : 9, selected ? 12 : 9, color, true, selected ? 2 : 1);
     caption(ctx, String(index + 1), x, y + 4, { size: 10, align: 'center', color });
     panel(ctx, label.x, label.y, label.w, label.h, { fill: '#122336ee', stroke: selected ? color : '#738a8e', radius: 4 });
-    caption(ctx, water.name, x, label.y + 15, { size: 12, align: 'center', maxWidth: 120 });
-    caption(ctx, water.id === game.water ? 'HERE' : owned ? 'OPEN' : formatCoins(water.unlockCoins), x, label.y + 29, { size: 11, color, align: 'center' });
+    caption(ctx, water.name, x, label.y + 14, { size: 12, align: 'center', maxWidth: 120 });
+    caption(ctx, chartSpecies[index], x, label.y + 27, { size: 10, color: PALETTE.muted, align: 'center', maxWidth: 120 });
+    caption(ctx, water.id === game.water ? 'HERE' : owned ? 'OPEN' : formatCoins(water.unlockCoins), x, label.y + 41, { size: 11, color, align: 'center' });
   });
   ctx.restore();
   const bonus = Math.round(game.tide.bonus * 100);
@@ -343,7 +350,7 @@ export function drawHelpOverlay(ctx) {
     ['Strike on the bite', 'A small dip is a nibble. Press Space or click when STRIKE! appears.'],
     ['Work the line', 'Hold to reel. Sweet tension tires the fish. Release when it runs.'],
     ['Adjust the drag', 'Q eases drag. E increases it for speed at the cost of tension.'],
-    ['Open new waters', 'Tab opens the chart and shop. Choose a water or press 1–6.'],
+    ['Sail between waters', 'Unlock waters on the chart (Tab). Press 1–6 between casts to sail to open waters.'],
     ['Journal and sound', 'J opens discoveries. B cycles bait. A toggles ambience. M mutes all sound.'],
   ];
   instructions.forEach(([name, detail], index) => {

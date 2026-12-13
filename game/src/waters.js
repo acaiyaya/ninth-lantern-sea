@@ -6,7 +6,7 @@ export const WEATHERS = ['clear', 'starfall', 'mist', 'rain', 'aurora'];
 
 export const WATERS = [
   { id: 'reef', name: 'Candlewake Reef', tagline: 'Where the first lantern touches the tide.', palette: { sky: '#29224d', water: '#124757', glow: '#f9ad73' }, unlockCoins: 0, mapX: .17, mapY: .73, difficulty: 1 },
-  { id: 'shoals', name: 'Glassbell Shoals', tagline: 'The shallows ring like little bells.', palette: { sky: '#182e56', water: '#11516e', glow: '#a2ddff' }, unlockCoins: 180, mapX: .30, mapY: .43, difficulty: 1.10 },
+  { id: 'shoals', name: 'Glassbell Shoals', tagline: 'The shallows ring like little bells.', palette: { sky: '#182e56', water: '#11516e', glow: '#a2ddff' }, unlockCoins: 180, mapX: .24, mapY: .43, difficulty: 1.10 },
   { id: 'kelp', name: 'Widow’s Kelp', tagline: 'Leave a light where the green roads cross.', palette: { sky: '#163042', water: '#114844', glow: '#9ce9ac' }, unlockCoins: 420, mapX: .48, mapY: .69, difficulty: 1.19 },
   { id: 'ruins', name: 'Sablelight Ruins', tagline: 'The drowned bell still keeps the hour.', palette: { sky: '#2a2445', water: '#323450', glow: '#e4a7f9' }, unlockCoins: 760, mapX: .52, mapY: .32, difficulty: 1.28 },
   { id: 'sound', name: 'Stormglass Sound', tagline: 'The wind catches every line.', palette: { sky: '#202741', water: '#234364', glow: '#b0cdff' }, unlockCoins: 1200, mapX: .78, mapY: .49, difficulty: 1.38 },

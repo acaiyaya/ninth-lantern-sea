@@ -195,6 +195,17 @@ function drawReflections(ctx, game, dawn) {
     ctx.globalAlpha = .60 * (1 - i / 19);
     ellipse(ctx, x, y, 12 + Math.sin(i) * 6 + i * .75, 1, '#ffce82');
   }
+  if (game.shot === 'cover') {
+    for (const [x, y, mass, phase] of skyLights) {
+      if (mass < .77) continue;
+      const depth = ((278 - y) / 190) ** 1.5;
+      const surface = horizon + 15 + depth * 208;
+      const drift = Math.sin(game.clock * 1.2 + phase) * (4 + depth * 8);
+      const length = 3 + depth * 8 + (mass - .77) * 16;
+      ctx.globalAlpha = (.12 + (mass - .77) * .55) * (.85 + Math.sin(game.clock + phase) * .15);
+      ellipse(ctx, x + drift, surface, length, .8 + depth * .32, '#c6e6ff');
+    }
+  }
   ctx.globalAlpha = 1;
 }
 

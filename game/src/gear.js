@@ -86,6 +86,13 @@ export function equipBait(state, id) {
   return { ...state, gear: { ...state.gear, bait: id } };
 }
 
+export function cycleBait(state) {
+  const selected = BAITS.findIndex(bait => bait.id === state.gear.bait);
+  const order = [...BAITS.slice(selected + 1), ...BAITS.slice(0, selected + 1)];
+  const next = order.find(bait => bait.id === BAITS[0].id || state.baitStock[bait.id] > 0);
+  return next.id === state.gear.bait ? state : equipBait(state, next.id);
+}
+
 export function craftLure(state, recipe) {
   const costs = Object.entries(recipe.cost);
   if (costs.some(([material, cost]) => (state.materials[material] ?? 0) < cost)) return state;

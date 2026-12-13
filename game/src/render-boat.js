@@ -167,8 +167,8 @@ export function drawBobberAndRipples(ctx, game) {
     for (let ring = 0; ring < rings; ring++) {
       const spread = ((dip ? fishing.elapsed * .79 : clock * .52) + ring / rings) % 1;
       const radius = 12 + spread * (dip ? 133 : nibble ? 53 : 48);
-      ctx.globalAlpha = (1 - spread) * (dip ? .92 : .56);
-      ellipse(ctx, x, y - (dip ? 7 : 0), radius, radius * .25, dip ? '#e4fcff' : '#abe1df', true, dip ? 2.4 : 1.25);
+      ctx.globalAlpha = dip ? (1 - spread) ** .8 * .98 : (1 - spread) * .56;
+      ellipse(ctx, x, y - (dip ? 7 : 0), radius, radius * .25, dip ? '#e4fcff' : '#abe1df', true, dip ? 2.75 : 1.25);
     }
     ctx.globalAlpha = 1;
   }

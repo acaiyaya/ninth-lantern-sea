@@ -1,12 +1,12 @@
 import { FIELD, PALETTE, STEP, clamp } from './config.js';
 import { hashStringToSeed } from './random.js';
 import { WATERS } from './waters.js';
-import { BAITS, applyPurchase, craftLure, equipBait, equippedGear } from './gear.js';
+import { BAITS, applyPurchase, craftLure, cycleBait, equipBait, equippedGear } from './gear.js';
 import { bestCatch } from './journal.js';
 import { SPECIES } from './species.js';
 import { formatCoins } from './economy.js';
 import { CATCH_CARD_DELAY, fishingStep, releaseCast, resetFishing, scheduleBite, setDrag, startCharge, strike, surgeStatus } from './fishing.js';
-import { advanceVoyage, createVoyage, currentWater, landCatch, settleQuests } from './voyage.js';
+import { advanceVoyage, createVoyage, currentWater, landCatch, travelToWater } from './voyage.js';
 import { burstParticles, fishLeap, hookPosition, updateParticles } from './animation.js';
 import { loadGame, saveGame } from './storage.js';
 import { createAudio } from './audio.js';
@@ -16,7 +16,7 @@ import { caption, ellipse, glow, inside } from './canvas.js';
 import { drawSkyAndSea } from './render-sea.js';
 import { drawBoatAndKeeper, drawBobberAndRipples, drawCastGuide, drawRodAndLine, drawSplashParticles } from './render-boat.js';
 import { drawFish, drawLeapingFish, fishMouth } from './render-fish.js';
-import { drawCatchLog, drawHud, drawNavigation, drawPromptBanner, drawSpeciesPlate, drawStaminaAndDistance, drawTensionGauge, NAV_BUTTONS } from './render-hud.js';
+import { drawCatchLog, drawDaySummary, drawHud, drawNavigation, drawPromptBanner, drawSpeciesPlate, drawStaminaAndDistance, drawTensionGauge, NAV_BUTTONS } from './render-hud.js';
 import {
   chartNode, drawCatchCard, drawHelpOverlay, drawJournalScreen, drawMapAndShopScreen, drawSidebar,
   drawTitleScreen, JOURNAL_GRID, QUEST_BUTTON, SHOP_ROWS, SHOP_TABS, SHOP_TAB_STRIP, shopItems,
@@ -112,6 +112,7 @@ export function paintGame(ctx, game) {
       if (phase === 'caught') drawCatchCard(ctx, game);
       drawPromptBanner(ctx, game);
     }
+    if (game.screen === 'play') drawDaySummary(ctx, game);
     if (game.screen === 'help') {
       drawHelpOverlay(ctx);
       drawCatchLog(ctx, game);
@@ -168,25 +169,14 @@ function launch(canvas, status, game) {
     announce({ play: 'Fishing', journal: 'Lantern Journal', map: 'Archipelago Chart and Lantern Shop', help: 'Keeper’s Guide', title: 'The Ninth Lantern Sea' }[game.screen]);
   }
 
-  function chooseWater(index) {
+  function chooseWater(index, allowUnlock) {
     const water = WATERS[index];
-    game.mapSelected = index;
-    const owned = game.unlocked.includes(water.id);
-    if (game.water !== water.id && ['casting', 'waiting', 'bite', 'reeling'].includes(fishing.phase)) {
-      notice('Finish the current cast before sailing');
-      return;
-    }
-    if (!owned && game.coins < water.unlockCoins) {
-      notice(`Need ${formatCoins(water.unlockCoins - game.coins)} more to unlock ${water.name}`);
-      return;
-    }
-    if (!owned) {
-      game.coins -= water.unlockCoins;
-      game.unlocked.push(water.id);
-      settleQuests(game);
-      audio.event('purchase');
-    }
-    game.water = water.id;
+    const result = travelToWater(game, water, allowUnlock);
+    if (allowUnlock || result === 'arrived') game.mapSelected = index;
+    if (result === 'locked') return notice(`Unlock ${water.name} on the chart (Tab)`);
+    if (result === 'busy') return notice('Finish the current cast before sailing');
+    if (result === 'unaffordable') return notice(`Need ${formatCoins(water.unlockCoins - game.coins)} more to unlock ${water.name}`);
+    if (result === 'unlocked') audio.event('purchase');
     saveGame(game);
     notice(`Moored at ${water.name}`);
   }
@@ -203,15 +193,6 @@ function launch(canvas, status, game) {
     audio.event('purchase');
     saveGame(game);
     notice(game.shopTab === 'craft' ? `Crafted and equipped ${item.name}` : `Equipped ${item.name}`);
-  }
-
-  function cycleBait() {
-    const available = BAITS.filter(bait => bait.id === BAITS[0].id || game.baitStock[bait.id] > 0);
-    const selected = available.findIndex(bait => bait.id === game.gear.bait);
-    const bait = available[(selected + 1) % available.length];
-    Object.assign(game, equipBait(game, bait.id));
-    saveGame(game);
-    notice(`Bait equipped · ${bait.name}`);
   }
 
   function selectJournalCell(index) {
@@ -241,7 +222,7 @@ function launch(canvas, status, game) {
         const marker = chartNode(water);
         return inside(x, y, marker.label) || Math.hypot(x - marker.x, y - marker.y) <= 12;
       });
-      if (node >= 0) chooseWater(node);
+      if (node >= 0) chooseWater(node, true);
       if (inside(x, y, QUEST_BUTTON)) game.questIndex += 3;
       const tab = Math.floor((x - SHOP_TAB_STRIP.x) / SHOP_TAB_STRIP.w);
       if (tab >= 0 && tab < SHOP_TABS.length && y >= SHOP_TAB_STRIP.y && y < SHOP_TAB_STRIP.y + SHOP_TAB_STRIP.h) {
@@ -268,7 +249,6 @@ function launch(canvas, status, game) {
   }
 
   function mapKey(code) {
-    if (code.startsWith('Digit')) return chooseWater(Number(code.slice(-1)) - 1);
     if (code === 'KeyC' && game.shopTab !== 'craft') {
       game.shopTab = 'craft';
       game.shopRow = 0;
@@ -308,7 +288,7 @@ function launch(canvas, status, game) {
       const quests = landCatch(game, fishing.result);
       game.particles.push(...burstParticles(seed, 376, 477, 'spark', 45));
       game.floats.push({ x: 306, y: 464, age: 0, text: '+' + formatCoins(fishing.result.coins) });
-      audio.event('caught');
+      audio.event('caught', fishing.result.rarity);
       announce(`Caught ${fishing.result.name}, ${fishing.result.kg} kilograms, ${fishing.result.coins} coins`);
       if (quests.length) notice(`Order completed · ${quests[0].name}  +${formatCoins(quests[0].reward)}`);
       saveGame(game);
@@ -320,7 +300,8 @@ function launch(canvas, status, game) {
     if (type !== 'down') {
       if (chargeOwner === code && fishing.phase === 'charging') {
         if (type === 'up') {
-          advanceVoyage(game);
+          const summary = advanceVoyage(game);
+          if (summary) announce(`Day ${summary.day}. Yesterday’s catch sold for ${summary.worth} coins.`);
           castGear = equippedGear(game.gear);
           if (castGear.bait.id !== BAITS[0].id && !game.baitStock[castGear.bait.id]) {
             Object.assign(game, equipBait(game, BAITS[0].id));
@@ -349,12 +330,19 @@ function launch(canvas, status, game) {
     const destination = { KeyJ: 'journal', KeyH: 'help', Tab: 'map', KeyF: 'play', KeyM: 'mute' }[code];
     if (destination) return changeScreen(destination);
     if (code === 'Escape') return changeScreen(game.screen === 'help' ? 'help' : 'play');
+    if (code.startsWith('Digit') && (game.screen === 'play' || game.screen === 'map')) {
+      return chooseWater(Number(code.slice(-1)) - 1, game.screen === 'map');
+    }
     if (game.screen === 'map') return mapKey(code);
     if (game.screen === 'journal') return journalKey(code);
     if (game.screen === 'help' && (code === 'Pointer' || code === 'Space')) return changeScreen('help');
     if (game.screen === 'title' && ['Space', 'Enter', 'Pointer'].includes(code)) return changeScreen('play');
     if (game.screen !== 'play') return;
-    if (code === 'KeyB') return cycleBait();
+    if (code === 'KeyB') {
+      Object.assign(game, cycleBait(game));
+      saveGame(game);
+      return notice(`Bait equipped · ${equippedGear(game.gear).bait.name}`);
+    }
     if (code === 'KeyQ' || code === 'KeyE') return setDrag(fishing, code === 'KeyQ' ? -1 : 1);
     if (code !== 'Space' && code !== 'Pointer') return;
 

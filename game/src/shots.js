@@ -81,10 +81,16 @@ export function stageShot(name, game = createVoyage()) {
     game.casts = phase * CASTS_PER_PHASE + 1;
     game.tide = tideForDay(seed + game.day - 1);
     const unknown = new Set([7, 13, 15, 19, 22, 23, 28, 31, 34, 35, 37, 38, 39, 44]);
+    const repeatCatches = { wicktail: 3, copperfin: 2, 'apricot-drum': 2, bellminnow: 2, greenthread: 1 };
     game.journal = SPECIES.reduce((journal, specimen, index) => {
       if (unknown.has(index)) return journal;
+      const recent = game.log.filter(fish => fish.id === specimen.id);
+      const earlier = (repeatCatches[specimen.id] ?? 0) + Number(recent.length === 0);
       const kg = specimen.id === 'ninth-leviathan' ? 181.8 : specimen.minKg + 1.6;
-      return recordCatch(journal, catchEntry([specimen.id, kg, specimen.id === 'ninth-leviathan' ? 3106 : 95 + index * 18]));
+      const previous = catchEntry([specimen.id, kg, specimen.id === 'ninth-leviathan' ? 3106 : 95 + index * 18]);
+      for (let caught = 0; caught < earlier; caught++) journal = recordCatch(journal, previous);
+      for (const fish of recent) journal = recordCatch(journal, fish);
+      return journal;
     }, createJournal());
   }
   if (name === 'journal') game.journalSelected = fish.id;

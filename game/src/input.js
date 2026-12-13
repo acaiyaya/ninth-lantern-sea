@@ -21,14 +21,16 @@ export function createInput(canvas, onGesture) {
   }
 
   window.addEventListener('keydown', event => {
-    if (!keys.has(event.code) || event.metaKey || event.ctrlKey || event.altKey || (event.code === 'Tab' && event.shiftKey)) return;
+    if (!keys.has(event.code) || event.metaKey || event.ctrlKey || event.altKey) return;
     event.preventDefault();
+    if (event.code === 'Tab' && event.shiftKey) return;
     if (held.has(event.code)) return;
     held.add(event.code);
     onGesture();
     actions.push({ type: 'down', code: event.code });
   });
   window.addEventListener('keyup', event => {
+    if ((event.code === 'Tab' || event.code === 'Space') && !event.metaKey && !event.ctrlKey && !event.altKey) event.preventDefault();
     if (held.delete(event.code)) actions.push({ type: 'up', code: event.code });
   });
   window.addEventListener('blur', () => {

@@ -68,6 +68,14 @@ export function drawCatchLog(ctx, game, x = 1022, y = 207, width = 230, compact 
   });
 }
 
+export function drawDaySummary(ctx, game) {
+  const summary = game.daySummary;
+  if (!summary || game.clock >= summary.until) return;
+  panel(ctx, 30, 104, 400, 42, { fill: '#0b1728f4', stroke: PALETTE.gold, radius: 7 });
+  caption(ctx, `Day ${summary.day} — yesterday was worth ${formatCoins(summary.worth)}`, 48, 131,
+    { size: 18, color: PALETTE.gold, maxWidth: 364 });
+}
+
 const zones = [
   { name: 'SLACK', start: 0, color: '#75a9dc' },
   { name: 'SWEET', start: TENSION_THRESHOLDS.sweet, color: '#75e2bc' },

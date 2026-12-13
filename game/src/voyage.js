@@ -2,7 +2,7 @@ import { createFishingState } from './fishing.js';
 import { BAITS, createGear } from './gear.js';
 import { createJournal, recordCatch } from './journal.js';
 import { completedQuests } from './quests.js';
-import { sellAll } from './economy.js';
+import { dayWorth, sellAll } from './economy.js';
 import { createSeededRandom } from './random.js';
 import { TIMES_OF_DAY, WEATHERS, WATERS, tideForDay } from './waters.js';
 
@@ -15,7 +15,7 @@ export function createVoyage(seed = 9, saved = {}) {
     seed, screen: 'title', returnScreen: 'play', clock: 0, aim: .63,
     water: 'reef', time: 'dusk', weather: 'clear', day: 1, casts: 0, tide: tideForDay(seed),
     fishing: createFishingState(seed), particles: [], floats: [], shake: 0,
-    log: [], hold: [], journal: createJournal(), catchCard: null, journalSelected: null,
+    log: [], hold: [], journal: createJournal(), catchCard: null, daySummary: null, journalSelected: null,
     coins: 60, unlocked: ['reef'], gear, ownedGear: Object.values(gear),
     baitStock: {}, materials: { scale: 0, shell: 0, 'star-sand': 0 },
     stats: { caught: 0, rarities: 0, legendary: 0, stars: 0 }, claimed: [],
@@ -47,12 +47,18 @@ export function nextWeather(game) {
 
 export function advanceVoyage(game) {
   game.day = 1 + Math.floor(game.casts / CASTS_PER_DAY);
-  if (game.casts > 0 && game.casts % CASTS_PER_DAY === 0) game.log = [];
+  const rollover = game.casts > 0 && game.casts % CASTS_PER_DAY === 0;
+  const summary = rollover ? { day: game.day, worth: dayWorth(game.log), until: game.clock + 4 } : null;
+  if (summary) {
+    game.daySummary = summary;
+    game.log = [];
+  }
   const phase = Math.floor(game.casts / CASTS_PER_PHASE);
   game.time = TIMES_OF_DAY[phase % TIMES_OF_DAY.length];
   game.tide = tideForDay(game.seed + game.day - 1);
   game.weather = weatherForPhase(game.seed, phase);
   game.casts++;
+  return summary;
 }
 
 export function settleQuests(game) {
@@ -62,6 +68,20 @@ export function settleQuests(game) {
     game.claimed.push(quest.id);
   }
   return completed;
+}
+
+export function travelToWater(game, water, allowUnlock = false) {
+  const owned = game.unlocked.includes(water.id);
+  if (!owned && !allowUnlock) return 'locked';
+  if (game.water !== water.id && ['charging', 'casting', 'waiting', 'bite', 'reeling'].includes(game.fishing.phase)) return 'busy';
+  if (!owned && game.coins < water.unlockCoins) return 'unaffordable';
+  if (!owned) {
+    game.coins -= water.unlockCoins;
+    game.unlocked.push(water.id);
+    settleQuests(game);
+  }
+  game.water = water.id;
+  return owned ? 'arrived' : 'unlocked';
 }
 
 export function landCatch(game, fish) {

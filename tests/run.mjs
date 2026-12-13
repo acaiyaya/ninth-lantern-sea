@@ -9,7 +9,7 @@ import { FIELD, MATERIALS, STEP, STORAGE_KEY } from '../game/src/config.js';
 import { createSeededRandom, hashStringToSeed, pickWeighted } from '../game/src/random.js';
 import { RARITIES, SPECIES, speciesInWater, speciesWeight, rollSpecies, rollWeightKg, priceForCatch } from '../game/src/species.js';
 import { WATERS, TIMES_OF_DAY, WEATHERS, biteRateFor, tideForDay } from '../game/src/waters.js';
-import { BAITS, BOATS, LINES, REELS, RECIPES, RODS, applyPurchase, canAfford, craftLure, equippedGear, shopCatalog } from '../game/src/gear.js';
+import { BAITS, BOATS, LINES, REELS, RECIPES, RODS, applyPurchase, canAfford, craftLure, cycleBait, equippedGear, shopCatalog } from '../game/src/gear.js';
 import { QUESTS, completedQuests, questProgress } from '../game/src/quests.js';
 import { catchValue, dayWorth, formatCoins, sellAll } from '../game/src/economy.js';
 import {
@@ -18,7 +18,8 @@ import {
 } from '../game/src/fishing.js';
 import { createJournal, recordCatch, discoveredCount, journalGridCells, bestCatch } from '../game/src/journal.js';
 import { stageShot } from '../game/src/shots.js';
-import { advanceVoyage, CASTS_PER_PHASE, createVoyage, landCatch, nextWeather, settleQuests } from '../game/src/voyage.js';
+import { advanceVoyage, CASTS_PER_PHASE, createVoyage, currentWater, landCatch, nextWeather, settleQuests, travelToWater } from '../game/src/voyage.js';
+import { createAudio } from '../game/src/audio.js';
 import { boot, paintGame } from '../game/src/main.js';
 import { drawTensionGauge, NAV_BUTTONS } from '../game/src/render-hud.js';
 import { chartNode, SHOP_ROWS, SHOP_TABS } from '../game/src/render-screens.js';
@@ -46,6 +47,7 @@ function testSpeciesAndWaters() {
   equal(WATERS.length, 6);
   unique(SPECIES.map(fish => fish.id), 'species ids');
   unique(SPECIES.map(fish => fish.name), 'species names');
+  unique(SPECIES.map(fish => fish.blurb.trim()), 'species blurbs');
   unique(WATERS.map(water => water.id), 'water ids');
   unique(WATERS.map(water => water.name), 'water names');
   equal(WATERS[0].unlockCoins, 0);
@@ -83,7 +85,7 @@ function testSpeciesAndWaters() {
     for (const stat of Object.values(fish.fight)) range(stat, .5, 2, fish.id);
     range(fish.shape.length, .6, 2);
     range(fish.shape.depth, .5, 1.5);
-    ok(fish.blurb.length > 24);
+    ok(fish.blurb.trim().length > 24, `${fish.id} has a non-empty blurb`);
     const time = fish.times[0];
     const weather = fish.weathers[0];
     ok(speciesWeight(fish, time, weather, .5, 1, .2) > 0, fish.id);
@@ -213,19 +215,32 @@ function testVoyageAndSave() {
   for (let cast = 0; cast <= castsPerDay * 3 + CASTS_PER_PHASE; cast++) {
     const previousWeather = voyage.weather;
     const forecast = nextWeather(voyage);
-    advanceVoyage(voyage);
+    const coinsBeforeCast = voyage.coins;
+    const journalBeforeCast = voyage.journal;
+    voyage.clock = cast * 10;
+    const summary = advanceVoyage(voyage);
     equal(voyage.casts, cast + 1);
     equal(voyage.time, TIMES_OF_DAY[Math.floor(cast / CASTS_PER_PHASE) % TIMES_OF_DAY.length]);
     equal(voyage.day, 1 + Math.floor(cast / castsPerDay));
     same(voyage.tide, tideForDay(voyage.seed + voyage.day - 1));
     equal(dayWorth(voyage.log), cast < castsPerDay ? fish.coins : 0);
     equal(voyage.weather, cast > 0 && cast % CASTS_PER_PHASE === 0 ? forecast : previousWeather);
+    if (cast > 0 && cast % castsPerDay === 0) {
+      same(summary, { day: voyage.day, worth: cast === castsPerDay ? 2 * fish.coins : 0, until: voyage.clock + 4 });
+      equal(voyage.daySummary, summary);
+      equal(voyage.coins, coinsBeforeCast);
+      equal(voyage.journal, journalBeforeCast);
+      same(voyage.log, []);
+    } else {
+      equal(summary, null);
+    }
     if (cast % CASTS_PER_PHASE === 0) forecasts.push(voyage.weather);
+    if (cast === castsPerDay - 1) landCatch(voyage, fish);
   }
   same(forecasts.slice(0, 4), ['clear', 'aurora', 'rain', 'aurora']);
   equal(voyage.weather, 'aurora');
   same(voyage.log, []);
-  equal(voyage.journal.entries[fish.id].count, 1);
+  equal(voyage.journal.entries[fish.id].count, 2);
 
   const saved = {
     journal: voyage.journal, coins: 827, gear: { ...voyage.gear, rod: 'copper', bait: 'shell-lure' },
@@ -254,6 +269,62 @@ function testVoyageAndSave() {
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
     else delete globalThis.localStorage;
   }
+}
+
+function testQuestProgressPaths() {
+  const voyage = createVoyage();
+  const before = questProgress(voyage);
+  for (const fish of SPECIES) {
+    const kg = fish.maxKg;
+    landCatch(voyage, { id: fish.id, name: fish.name, rarity: fish.rarity, kg, coins: catchValue(fish, kg) });
+  }
+  for (const water of WATERS.slice(1)) equal(travelToWater(voyage, water, true), 'unlocked');
+  questProgress(voyage).forEach((quest, index) => {
+    ok(quest.current > before[index].current, `${quest.kind} progressed for ${quest.id}`);
+    equal(quest.current, quest.target, quest.id);
+    equal(quest.claimed, true, quest.id);
+  });
+  same(settleQuests(voyage), []);
+}
+
+function testBaitAndTravel() {
+  const voyage = createVoyage();
+  equal(cycleBait(voyage), voyage);
+  const stocked = { ...voyage, baitStock: { shrimp: 2, moth: 0, 'shell-lure': 1, 'star-lure': 0, 'scale-lure': 3 } };
+  let state = stocked;
+  for (const id of ['shrimp', 'scale-lure', 'shell-lure', 'bread', 'shrimp']) {
+    state = cycleBait(state);
+    equal(state.gear.bait, id);
+    same(state.baitStock, stocked.baitStock);
+    equal(state.coins, voyage.coins);
+  }
+  const depleted = { ...state, baitStock: { ...state.baitStock, shrimp: 0 } };
+  equal(cycleBait(depleted).gear.bait, 'scale-lure');
+  equal(stocked.gear.bait, 'bread');
+
+  const [reef, shoals, kelp] = WATERS;
+  equal(travelToWater(voyage, shoals, true), 'unaffordable');
+  voyage.coins = shoals.unlockCoins;
+  equal(travelToWater(voyage, shoals), 'locked');
+  equal(currentWater(voyage), reef);
+  equal(voyage.coins, shoals.unlockCoins);
+  same(voyage.unlocked, [reef.id]);
+  same(voyage.claimed, []);
+  equal(travelToWater(voyage, shoals, true), 'unlocked');
+  equal(currentWater(voyage), shoals);
+  same(voyage.unlocked, [reef.id, shoals.id]);
+  same(voyage.claimed, ['across-channel']);
+  const afterUnlock = voyage.coins;
+  startCharge(voyage.fishing);
+  equal(travelToWater(voyage, reef), 'busy');
+  equal(travelToWater(voyage, kelp, true), 'busy');
+  equal(currentWater(voyage), shoals);
+  resetFishing(voyage.fishing);
+  equal(travelToWater(voyage, reef), 'arrived');
+  equal(currentWater(voyage), reef);
+  equal(travelToWater(voyage, shoals), 'arrived');
+  equal(currentWater(voyage), shoals);
+  equal(voyage.coins, afterUnlock);
 }
 
 function testRandom() {
@@ -408,6 +479,58 @@ function testFishing() {
   ok(outcomes.has('escaped'));
 }
 
+function median(values) {
+  const ordered = values.toSorted((a, b) => a - b);
+  const middle = Math.floor(ordered.length / 2);
+  return (ordered[middle] + ordered[Math.floor((ordered.length - 1) / 2)]) / 2;
+}
+
+function testStartingEconomy() {
+  const seedCount = 160;
+  const sampleSize = 15;
+  const catchValues = [];
+  const milestones = [WATERS[1].unlockCoins, RODS[1].price];
+  const catchesToAfford = milestones.map(() => []);
+  for (let seed = 0; seed < seedCount; seed++) {
+    const game = createVoyage(seed);
+    const { fishing } = game;
+    const gear = equippedGear(game.gear);
+    const sales = [];
+    for (let attempt = 0; attempt < sampleSize * 2 && sales.length < sampleSize; attempt++) {
+      resetFishing(fishing);
+      startCharge(fishing);
+      fishingStep(fishing, .5, true);
+      advanceVoyage(game);
+      releaseCast(fishing, fishing.charge, game.aim, gear);
+      fishingStep(fishing, fishing.flightTime, false);
+      scheduleBite(fishing, currentWater(game), game.time, game.weather, game.tide, gear);
+      fishingStep(fishing, fishing.waitTime, false);
+      fishingStep(fishing, .12, false);
+      strike(fishing);
+      for (let step = 0; step < 3600 && fishing.phase === 'reeling'; step++) {
+        fishingStep(fishing, STEP, fishing.tension < 70 && !surgeStatus(fishing));
+      }
+      if (fishing.phase !== 'caught') continue;
+      const { coins } = fishing.result;
+      ok(Number.isFinite(coins) && coins > 0, `seed ${seed}, cast ${attempt + 1} returned ${coins} coins`);
+      catchValues.push(coins);
+      sales.push((sales.at(-1) ?? 0) + coins);
+    }
+    equal(sales.length, sampleSize, `seed ${seed} landed ${sales.length} fish`);
+    milestones.forEach((price, index) => {
+      const first = sales.findIndex(total => total >= price);
+      catchesToAfford[index].push(first === -1 ? sampleSize + 1 : first + 1);
+    });
+  }
+  const coinsPerCatch = median(catchValues);
+  const [waterCatches, rodCatches] = catchesToAfford.map(median);
+  console.log(`    Reef, starter gear (${catchValues.length} catches, ${seedCount} seeds): median ${coinsPerCatch} coins/catch.`);
+  console.log(`    Median catches from sales alone: ${waterCatches} for ${WATERS[1].name}, ${rodCatches} for ${RODS[1].name}.`);
+  const budget = 13 * coinsPerCatch;
+  ok(milestones[0] <= budget && waterCatches <= 13, 'first water affordable with margin inside 15 catches');
+  ok(milestones[1] <= budget && rodCatches <= 13, 'first rod upgrade affordable with margin inside 15 catches');
+}
+
 function testJournalAndShots() {
   let journal = createJournal();
   equal(discoveredCount(journal), 0);
@@ -443,6 +566,10 @@ function testJournalAndShots() {
     if (name === 'journal' || name === 'map') {
       equal(discoveredCount(first.journal), 34);
       equal(questProgress(first).find(quest => quest.id === 'keeper-index').current, 34);
+      const counts = Object.values(first.journal.entries).map(entry => entry.count);
+      equal(counts.reduce((sum, count) => sum + count, 0), first.stats.caught);
+      ok(counts.every(count => Number.isInteger(count) && count > 0));
+      ok(counts.some(count => count >= 3));
     }
     if (name === 'cover') {
       equal(first.fishing.fish.id, 'ninth-leviathan');
@@ -509,13 +636,130 @@ function testTensionGauge() {
   }
 }
 
+function testAudio() {
+  const voices = [];
+  const gains = [];
+  let created = 0;
+  let resumed = 0;
+  class AudioContextStub {
+    currentTime = 4;
+    state = 'suspended';
+    destination = {};
+
+    constructor() { created++; }
+    resume() {
+      resumed++;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    createGain() {
+      const gain = {
+        value: 1,
+        setTargetAtTime(value) { this.value = value; },
+        setValueAtTime() {},
+        exponentialRampToValueAtTime() {},
+      };
+      gains.push(gain);
+      return { gain, connect: node => node };
+    }
+    createOscillator() {
+      const voice = {
+        connect: node => node,
+        frequency: {
+          setValueAtTime(value) { this.value = value; },
+          exponentialRampToValueAtTime() {},
+        },
+        start(time) { this.startTime = time; },
+        stop(time) { this.stopTime = time; },
+      };
+      voices.push(voice);
+      return voice;
+    }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+  Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: AudioContextStub });
+  try {
+    const audio = createAudio();
+    audio.setMuted(true);
+    audio.setAmbient(false);
+    audio.event('caught', 'common');
+    equal(created, 0);
+    audio.ready();
+    audio.ready();
+    equal(created, 1);
+    equal(resumed, 1);
+    equal(gains[0].value, 0);
+    equal(gains[1].value, 0);
+    equal(voices.length, 4);
+    audio.event('warning');
+    audio.reel(1, 110, true);
+    equal(voices.length, 4);
+    audio.setMuted(false);
+    audio.setAmbient(true);
+    ok(gains[0].value > 0);
+    equal(gains[1].value, 1);
+
+    audio.reel(1, 74, false);
+    equal(voices.at(-1).type, 'sawtooth');
+    const lowCreak = voices.at(-1).frequency.value;
+    audio.reel(1.20, 74, false);
+    equal(voices.length, 5, 'less strain leaves a longer gap between creaks');
+    audio.reel(1.20, 108, false);
+    equal(voices.length, 6, 'more strain shortens the gap between creaks');
+    ok(voices.at(-1).frequency.value > lowCreak, 'more strain raises creak pitch');
+    audio.reel(2, 62, false);
+    equal(voices.length, 6);
+    audio.reel(2, 62, true);
+    equal(voices.length, 7);
+    audio.event('warning');
+    const tick = voices.at(-1);
+    equal(voices.length, 8);
+    range(tick.stopTime - tick.startTime, .04, .09);
+    let lastPitch = 0;
+    for (const rarity of Object.keys(RARITIES)) {
+      const firstNote = voices.length;
+      audio.event('caught', rarity);
+      equal(voices.length - firstNote, 5);
+      const pitch = voices[firstNote].frequency.value;
+      ok(pitch > lastPitch, `${rarity} chime pitch`);
+      lastPitch = pitch;
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'AudioContext', original);
+    else delete globalThis.AudioContext;
+  }
+}
+
+function testDaySummaryBanner() {
+  const game = createVoyage();
+  game.screen = 'play';
+  const fish = { ...SPECIES[0], kg: 2, coins: 42 };
+  landCatch(game, fish);
+  for (let cast = 0; cast <= CASTS_PER_PHASE * TIMES_OF_DAY.length; cast++) advanceVoyage(game);
+  const { ctx, labels } = tracingContext();
+  const recap = 'Day 2 — yesterday was worth ◉ 42';
+  paintGame(ctx, game);
+  ok(labels.includes('Caught 0'));
+  ok(labels.includes('◉ 0'));
+  ok(labels.includes(recap));
+  landCatch(game, fish);
+  labels.length = 0;
+  paintGame(ctx, game);
+  ok(labels.includes('Caught 1'));
+  ok(labels.includes(recap));
+  game.clock = game.daySummary.until;
+  labels.length = 0;
+  paintGame(ctx, game);
+  ok(!labels.includes(recap));
+}
+
 function testCanvasAndControls() {
   const stages = {
     cover: ['IT RUNS — EASE OFF!', '86%', '35%', 'The Ninth Lantern Leviathan'],
     cast: ['STRIKE!', '!', 'SET THE HOOK', '← / → aim   ·   Space to cast'],
-    journal: ['Lantern Journal', '34 of 48 species', 'BEST CATCH', 'FIELD NOTES', 'Reliquary Ray',
+    journal: ['Lantern Journal', '34 of 48 species', 'BEST CATCH', 'FIELD NOTES', 'Reliquary Ray', '×4', '×1',
       'It lifts gold dust from the fallen altar.', 'Home water', 'Rarity', '5.3–17.6 kg', '6.9 kg · 1 landed'],
-    map: ['Archipelago Chart', 'Lantern Shop', 'Keeper’s Orders', 'Abyss Trench', '34/48',
+    map: ['Archipelago Chart', 'Lantern Shop', 'Keeper’s Orders', 'Abyss Trench', '34/48', 'HERE', 'OPEN', '◉ 1,900',
       'Ebb tide · -6% bite rate', 'Next weather · Starfall'],
   };
   for (const [name, expected] of Object.entries(stages)) {
@@ -528,6 +772,18 @@ function testCanvasAndControls() {
     ok(labels.includes(name === 'cast' ? 'Caught 9' : 'Caught 17'));
     ok(labels.includes(name === 'cast' ? '◉ 1,940' : '◉ 4,280'));
     for (const label of expected) ok(labels.includes(label), name + ' did not draw ' + label);
+    if (name === 'journal') equal(labels.filter(label => /^×\d+$/.test(label)).length, discoveredCount(shot.journal));
+    if (name === 'map') equal(labels.filter(label => label === '8 species · up to ★ Legendary').length, WATERS.length);
+  }
+
+  for (const [index, water] of WATERS.entries()) {
+    const { label } = chartNode(water);
+    for (const other of WATERS.slice(index + 1)) {
+      const { label: neighbor } = chartNode(other);
+      const overlaps = label.x < neighbor.x + neighbor.w && label.x + label.w > neighbor.x
+        && label.y < neighbor.y + neighbor.h && label.y + label.h > neighbor.y;
+      ok(!overlaps, `${water.name} overlaps ${other.name}`);
+    }
   }
 
   const shop = stageShot('map');
@@ -548,10 +804,11 @@ function testCanvasAndControls() {
   const handlers = new Map();
   const pointerHandlers = new Map();
   const bounds = { left: 20, top: 10, width: 640, height: 360 };
+  let focusCalls = 0;
   const canvas = {
     getContext: () => ctx, getBoundingClientRect: () => bounds,
     addEventListener: (event, handler) => pointerHandlers.set(event, handler),
-    setPointerCapture: id => equal(id, 1), focus: options => equal(options.preventScroll, true),
+    setPointerCapture: id => equal(id, 1), focus: options => { focusCalls++; equal(options.preventScroll, true); },
   };
   const status = { textContent: '' };
   let save = JSON.stringify({ coins: 600, materials: { scale: 3, shell: 3, 'star-sand': 0 } });
@@ -577,7 +834,8 @@ function testCanvasAndControls() {
   const press = code => {
     ok(key('keydown', code), `${code} should suppress the browser action`);
     frames(1);
-    key('keyup', code);
+    const prevented = key('keyup', code);
+    if (code === 'Tab' || code === 'Space') ok(prevented, `${code} release should suppress the browser action`);
     frames(1);
   };
   const click = (x, y) => {
@@ -600,6 +858,11 @@ function testCanvasAndControls() {
     frames(1);
     press('Space');
     ok(labels.includes('AIM THE CAST'));
+    const beforeLockedTravel = save;
+    press('Digit2');
+    equal(status.textContent, 'Unlock Glassbell Shoals on the chart (Tab)');
+    equal(save, beforeLockedTravel);
+    ok(labels.includes('Candlewake Reef'));
     key('keydown', 'Space');
     frames(39);
     ok(labels.includes('CAST POWER'));
@@ -633,8 +896,16 @@ function testCanvasAndControls() {
     equal(status.textContent, 'Undiscovered species');
     press('ArrowLeft');
     ok(labels.includes('Best caught'));
-    equal(key('keydown', 'Tab', true), false);
+    equal(key('keydown', 'Tab', true), true);
+    equal(key('keyup', 'Tab', true), true);
+    frames(1);
+    ok(labels.includes('Lantern Journal'));
     press('Tab');
+    ok(labels.includes('Archipelago Chart'));
+    equal(focusCalls, 0);
+    press('KeyH');
+    ok(labels.includes('The Keeper’s Guide'));
+    press('Escape');
     ok(labels.includes('Archipelago Chart'));
     press('ArrowDown');
     const beforeRod = JSON.parse(save).coins;
@@ -658,6 +929,26 @@ function testCanvasAndControls() {
     press('KeyF');
     ok(labels.some(label => label.endsWith(' CATCH')));
     ok(!labels.includes('Archipelago Chart'));
+    press('Digit1');
+    equal(status.textContent, 'Moored at Candlewake Reef');
+    press('Digit2');
+    equal(status.textContent, 'Moored at Glassbell Shoals');
+    equal(JSON.parse(save).coins, beforeCraft - WATERS[1].unlockCoins + 80);
+    press('KeyB');
+    equal(JSON.parse(save).gear.bait, 'bread');
+    press('KeyB');
+    equal(JSON.parse(save).gear.bait, 'scale-lure');
+    equal(JSON.parse(save).baitStock['scale-lure'], 4);
+    press('KeyM');
+    ok(labels.includes('Muted'));
+    equal(JSON.parse(save).muted, true);
+    press('KeyM');
+    ok(labels.includes('Sound'));
+    equal(JSON.parse(save).muted, false);
+    press('KeyH');
+    ok(labels.includes('The Keeper’s Guide'));
+    press('KeyH');
+    ok(!labels.includes('The Keeper’s Guide'));
 
     press('Tab');
     const reef = chartNode(WATERS[0]).label;
@@ -785,11 +1076,16 @@ function testOfflineAndPackaging() {
 try {
   block('Species and waters', testSpeciesAndWaters);
   block('Gear, quests, voyage, and economy', testGearQuestsAndEconomy);
+  block('Quest progress paths', testQuestProgressPaths);
   block('Voyage forecast and save roundtrip', testVoyageAndSave);
+  block('Bait cycling and water travel', testBaitAndTravel);
   block('Randomness and weighted rolls', testRandom);
   block('Fishing simulation and timing', testFishing);
+  block('Starting economy simulation', testStartingEconomy);
   block('Journal and deterministic stages', testJournalAndShots);
   block('Tension gauge and simulation thresholds', testTensionGauge);
+  block('Day summary banner', testDaySummaryBanner);
+  block('Lazy audio, mute, tension, warning, and rarity', testAudio);
   block('Canvas labels, keyboard and mouse flow, and direct-open entry', testCanvasAndControls);
   block('Offline sources and submission packaging', testOfflineAndPackaging);
   console.log(`Passed ${assertions.toLocaleString('en-US')} assertions.`);
