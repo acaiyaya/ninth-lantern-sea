@@ -1,4 +1,4 @@
-import { ellipse, glow, polygon, segment, star } from './canvas.js';
+import { ellipse, glow, segment, star } from './canvas.js';
 
 function bodyPath(ctx) {
   ctx.beginPath();
@@ -217,9 +217,16 @@ function drawFaceAndPectoral(ctx, species) {
   }
 }
 
+function fishDimensions(species, size, flip) {
+  const { length, depth } = species.shape;
+  const slender = species.id === 'ninth-leviathan' ? .67 : 1;
+  return { width: size * (.8 + length * .16) * (flip ? -1 : 1), height: size * (.70 + depth * .30) * slender };
+}
+
 export function fishMouth(species, x, y, size, angle, flip = false) {
-  const offsetX = -.48 * size * (.8 + species.shape.length * .16) * (flip ? -1 : 1);
-  const offsetY = .025 * size * (.70 + species.shape.depth * .30);
+  const { width, height } = fishDimensions(species, size, flip);
+  const offsetX = -.48 * width;
+  const offsetY = .025 * height;
   return { x: x + offsetX * Math.cos(angle) - offsetY * Math.sin(angle), y: y + offsetX * Math.sin(angle) + offsetY * Math.cos(angle) };
 }
 
@@ -228,7 +235,8 @@ export function drawFish(ctx, species, x, y, size, angle = 0, flip = false, time
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
-  ctx.scale(size * (.8 + species.shape.length * .16) * (flip ? -1 : 1), size * (.70 + species.shape.depth * .30));
+  const { width, height } = fishDimensions(species, size, flip);
+  ctx.scale(width, height);
   drawTail(ctx, species, Math.sin(time * 7.2) * .11, silhouette);
   drawDorsal(ctx, species, silhouette);
   bodyPath(ctx);
@@ -246,16 +254,23 @@ export function drawFish(ctx, species, x, y, size, angle = 0, flip = false, time
 }
 
 export function drawLeapingFish(ctx, species, leap, time) {
-  const { x, y, size, angle, progress } = leap;
+  const { x, y, size, angle, progress, wake } = leap;
   const light = species.colors.glow;
   const wash = ctx.createRadialGradient(x, y + size * .18, 12, x, y + size * .18, size * .68);
   wash.addColorStop(0, light + '27');
   wash.addColorStop(1, '#00000000');
   ellipse(ctx, x, y + size * .18, size * .67, size * .39, wash);
+  if (wake) {
+    const radius = size * (.15 + progress * .23);
+    ellipse(ctx, wake.x, wake.y, radius * 1.14, radius * .15, '#89e6fa6a', true, 1.6);
+    ellipse(ctx, wake.x, wake.y, radius * .87, radius * .11, '#baf5ffb0', true, 2.2);
+    ellipse(ctx, wake.x, wake.y, radius * .52, radius * .07, '#e5fbfff0', true, 1.5);
+  }
   const flareX = x + size * .23;
   const flareY = y + size * .21;
-  for (let index = 0; index < 27; index++) {
-    const along = index / 27;
+  const drops = species.id === 'ninth-leviathan' ? 49 : 27;
+  for (let index = 0; index < drops; index++) {
+    const along = index / drops;
     const lift = Math.sin(along * Math.PI);
     const dropX = flareX + (along - .58) * size * .89 + Math.sin(index * 7) * size * .073;
     const dropY = flareY - lift * size * (.17 + (index % 4) * .061) + Math.cos(index * 6.7) * (7 + progress * 19);

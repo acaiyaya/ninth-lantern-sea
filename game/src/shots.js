@@ -1,7 +1,8 @@
 import { burstParticles } from './animation.js';
 import { createJournal, recordCatch } from './journal.js';
 import { SPECIES } from './species.js';
-import { createVoyage } from './voyage.js';
+import { CASTS_PER_PHASE, createVoyage } from './voyage.js';
+import { TIMES_OF_DAY, tideForDay } from './waters.js';
 
 const subject = id => SPECIES.find(species => species.id === id);
 const shotNames = ['cover', 'cast', 'journal', 'map'];
@@ -56,6 +57,7 @@ export function stageShot(name, game = createVoyage()) {
     time: name === 'map' ? 'pre-dawn' : 'midnight',
     log: stagedLog(coverLog, 17, 4280),
     gear: { ...game.gear, bait: 'star-lure', rod: 'bellwood' },
+    ownedGear: [...game.ownedGear, 'bellwood'],
     baitStock: { 'star-lure': 4 }, mapSelected: 1, shopRow: 1,
     stats: { caught: 57, rarities: 12, legendary: 1, stars: 3 },
     claimed: ['first-light', 'reef-round', 'keep-lantern', 'ink-stains', 'chart-reader', 'across-channel', 'golden-water'],
@@ -66,12 +68,18 @@ export function stageShot(name, game = createVoyage()) {
     stamina: .35, distance: 62, maxDistance: 145, castDistance: .92, aim: .82,
     surgeIn: .37, surgeLeft: name === 'cover' ? 0 : .36, drag: .5, wear: .16,
   });
-  game.particles = burstParticles(seed + 92, name === 'cover' ? 779 : 670, 452, 'splash', 69).map((particle, index) => {
+  const spray = name === 'cover'
+    ? [...burstParticles(seed + 92, 866, 438, 'splash', 83), ...burstParticles(seed + 127, 746, 420, 'splash', 25)]
+    : burstParticles(seed + 92, 670, 452, 'splash', 69);
+  game.particles = spray.map((particle, index) => {
     const age = .08 + (index % 7) * .037;
     return { ...particle, age, x: particle.x + particle.vx * age * 2.3, y: particle.y + particle.vy * age * 1.8 };
   });
 
-  if (name === 'journal') {
+  if (name === 'journal' || name === 'map') {
+    const phase = (game.day - 1) * TIMES_OF_DAY.length + TIMES_OF_DAY.indexOf(game.time);
+    game.casts = phase * CASTS_PER_PHASE + 1;
+    game.tide = tideForDay(seed + game.day - 1);
     const unknown = new Set([7, 13, 15, 19, 22, 23, 28, 31, 34, 35, 37, 38, 39, 44]);
     game.journal = SPECIES.reduce((journal, specimen, index) => {
       if (unknown.has(index)) return journal;
@@ -79,5 +87,6 @@ export function stageShot(name, game = createVoyage()) {
       return recordCatch(journal, catchEntry([specimen.id, kg, specimen.id === 'ninth-leviathan' ? 3106 : 95 + index * 18]));
     }, createJournal());
   }
+  if (name === 'journal') game.journalSelected = fish.id;
   return game;
 }

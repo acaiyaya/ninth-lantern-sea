@@ -1,6 +1,6 @@
 import { PALETTE, clamp, lerp } from './config.js';
 import { castTarget, arcPoint, hookPosition, ROD_TIP } from './animation.js';
-import { surgeStatus } from './fishing.js';
+import { MAX_TENSION, surgeStatus, tensionZone } from './fishing.js';
 import { ellipse, glow, panel, polygon, segment, star } from './canvas.js';
 
 export function boatBob(game) {
@@ -97,14 +97,14 @@ export function drawRodAndLine(ctx, game, target = hookPosition(game)) {
   const fishing = game.fishing;
   const tight = fishing.phase === 'reeling' || fishing.phase === 'caught';
   const bob = boatBob(game);
-  const bend = tight ? fishing.tension * .175 : 0;
+  const bend = tight ? 64 * clamp(fishing.tension / MAX_TENSION, 0, 1) ** 1.65 : 0;
   const x = ROD_TIP.x + bend * .65;
   const y = ROD_TIP.y + bob + bend;
-  const lineColor = fishing.tension > 92 || surgeStatus(fishing) ? '#ffdaaa' : '#e3f4e5';
+  const lineColor = tensionZone(fishing.tension) === 'danger' || surgeStatus(fishing) ? '#ffdaaa' : '#e3f4e5';
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(211, 424 + bob);
-  ctx.quadraticCurveTo(250, 386 + bob - bend * .29, x, y);
+  ctx.quadraticCurveTo(250, 386 + bob - bend * .66, x, y);
   ctx.strokeStyle = '#0c1c2a';
   ctx.lineWidth = 6;
   ctx.stroke();

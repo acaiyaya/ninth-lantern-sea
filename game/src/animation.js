@@ -60,7 +60,9 @@ export function updateParticles(game, dt) {
 
 export function fishLeap(game) {
   const { fishing } = game;
-  if (game.shot === 'cover') return { x: 758, y: 334, size: 550, angle: -.29, progress: .48 };
+  if (game.shot === 'cover') {
+    return { x: 758, y: 335, size: 550, angle: -.24, progress: .48, wake: { x: 866, y: 438 } };
+  }
   const hook = hookPosition(game);
   if (fishing.phase === 'caught') {
     const progress = clamp(fishing.elapsed / .9, 0, 1);
@@ -68,10 +70,10 @@ export function fishLeap(game) {
     return { x: 369 + progress * 180, y: 486 - Math.sin(progress * Math.PI) * 156, size: 214, angle: -.73 + progress * 1.05, progress };
   }
   const jumpDuration = .44 + (fishing.fish?.fight.surge ?? 1) * .23;
-  if (fishing.surgeLeft <= 0) return null;
+  if (fishing.phase !== 'reeling' || fishing.surgeLeft <= 0) return null;
   const progress = clamp(1 - fishing.surgeLeft / jumpDuration, 0, 1);
   return {
     x: hook.x + 36 + progress * 40, y: hook.y - Math.sin(progress * Math.PI) * (game.fishing.fish.id === 'ninth-leviathan' ? 137 : 80),
-    size: game.fishing.fish.id === 'ninth-leviathan' ? 340 : 145, angle: -.69 + progress * .95, progress,
+    size: game.fishing.fish.id === 'ninth-leviathan' ? 340 : 145, angle: -.69 + progress * .95, progress, wake: hook,
   };
 }

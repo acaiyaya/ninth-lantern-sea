@@ -412,6 +412,9 @@ const { equippedGear } = modules["gear.js"];
 const PHASES = ['idle', 'charging', 'casting', 'waiting', 'bite', 'reeling', 'caught', 'escaped', 'linebreak'];
 const DRAG_LEVELS = [0.25, 0.5, 0.75, 1];
 const SURGE_WARNING = .6;
+const CATCH_CARD_DELAY = .75;
+const MAX_TENSION = 112;
+const TENSION_THRESHOLDS = { sweet: 37, strain: 73, danger: 84 };
 
 function createFishingState(seed = 0) {
   return {
@@ -486,9 +489,9 @@ function strike(state) {
 }
 
 function tensionZone(tension) {
-  if (tension > 92) return 'danger';
-  if (tension >= 73) return 'strain';
-  if (tension >= 37) return 'sweet';
+  if (tension >= TENSION_THRESHOLDS.danger) return 'danger';
+  if (tension >= TENSION_THRESHOLDS.strain) return 'strain';
+  if (tension >= TENSION_THRESHOLDS.sweet) return 'sweet';
   return 'slack';
 }
 
@@ -521,7 +524,7 @@ function reelStep(state, dt, reeling, drag = state.drag) {
   const pull = running ? 83 * fight.surge : 0;
   const load = (15 + 22 * drag + strength * 13 + pull) / settings.control;
   const release = 46 + 7 * settings.control - (running ? strength * 19 : 0);
-  state.tension = clamp(state.tension + (reeling ? load : -release) * dt, 0, 112);
+  state.tension = clamp(state.tension + (reeling ? load : -release) * dt, 0, MAX_TENSION);
 
   const drain = { slack: -.105, sweet: .245, strain: .35, danger: .24 }[zone];
   const staminaChange = reeling || zone !== 'slack' ? drain / fight.stamina : -.092;
@@ -530,7 +533,7 @@ function reelStep(state, dt, reeling, drag = state.drag) {
   const retreat = (running ? 23 : zone === 'slack' ? 9 : 3) * strength * (.48 + .52 * state.stamina);
   state.distance = clamp(state.distance + (reeling ? (running ? retreat * .38 : 0) - gain : retreat) * dt, 0, state.maxDistance);
 
-  const wearing = state.tension > 92 ? (state.tension - 84) / 43 : state.tension >= 73 ? .055 : -.28;
+  const wearing = state.tension > 92 ? (state.tension - 84) / 43 : state.tension >= TENSION_THRESHOLDS.strain ? .055 : -.28;
   state.wear = clamp(state.wear + wearing * dt / settings.strength, 0, 1);
   state.overload = state.tension > 100 ? state.overload + dt : 0;
   if (state.overload >= .5 * settings.strength || state.wear >= 1) return enter(state, 'linebreak', 'tension');
@@ -553,10 +556,12 @@ function fishingStep(state, dt, holding) {
   return state;
 }
 
-return { PHASES, DRAG_LEVELS, SURGE_WARNING, createFishingState, resetFishing, startCharge, chargePower, releaseCast, scheduleBite, strike, tensionZone, surgeStatus, setDrag, reelStep, fishingStep };
+return { PHASES, DRAG_LEVELS, SURGE_WARNING, CATCH_CARD_DELAY, MAX_TENSION, TENSION_THRESHOLDS, createFishingState, resetFishing, startCharge, chargePower, releaseCast, scheduleBite, strike, tensionZone, surgeStatus, setDrag, reelStep, fishingStep };
 })();
 
 modules["quests.js"] = (() => {
+const { discoveredCount } = modules["journal.js"];
+
 const QUESTS = [
   { id: 'first-light', name: 'First Light', desc: 'Land your first catch.', target: 1, kind: 'caught', reward: 45 },
   { id: 'reef-round', name: 'Reef Round', desc: 'Land five fish.', target: 5, kind: 'caught', reward: 65 },
@@ -574,7 +579,7 @@ const QUESTS = [
 
 function questProgress(state) {
   const values = {
-    caught: state.stats.caught, discovered: Object.keys(state.journal.entries).length,
+    caught: state.stats.caught, discovered: discoveredCount(state.journal),
     rarities: state.stats.rarities, legendary: state.stats.legendary,
     waters: state.unlocked.length, bestKg: state.journal.best?.kg ?? 0, stars: state.stats.stars,
   };
@@ -623,15 +628,26 @@ function currentWater(game) {
   return WATERS.find(water => water.id === game.water) ?? WATERS[0];
 }
 
+function weatherForPhase(seed, phase) {
+  if (phase === 0) return 'clear';
+  const isMidnight = phase % TIMES_OF_DAY.length === TIMES_OF_DAY.indexOf('midnight');
+  if (isMidnight && Math.floor(phase / TIMES_OF_DAY.length) % 3 === 0) return 'aurora';
+  const forecast = createSeededRandom(seed ^ Math.imul(phase + 1, 0x9e3779b1));
+  return WEATHERS[Math.floor(forecast() * WEATHERS.length)];
+}
+
+function nextWeather(game) {
+  const currentPhase = Math.floor(Math.max(0, game.casts - 1) / CASTS_PER_PHASE);
+  return weatherForPhase(game.seed, currentPhase + 1);
+}
+
 function advanceVoyage(game) {
   game.day = 1 + Math.floor(game.casts / CASTS_PER_DAY);
   if (game.casts > 0 && game.casts % CASTS_PER_DAY === 0) game.log = [];
   const phase = Math.floor(game.casts / CASTS_PER_PHASE);
   game.time = TIMES_OF_DAY[phase % TIMES_OF_DAY.length];
   game.tide = tideForDay(game.seed + game.day - 1);
-  const forecast = createSeededRandom(game.seed ^ Math.imul(phase + 1, 0x9e3779b1));
-  game.weather = phase === 0 ? 'clear' : WEATHERS[Math.floor(forecast() * WEATHERS.length)];
-  if (game.time === 'midnight' && (game.day - 1) % 3 === 0) game.weather = 'aurora';
+  game.weather = weatherForPhase(game.seed, phase);
   game.casts++;
 }
 
@@ -663,7 +679,7 @@ function landCatch(game, fish) {
   return settleQuests(game);
 }
 
-return { CASTS_PER_PHASE, createVoyage, currentWater, advanceVoyage, settleQuests, landCatch };
+return { CASTS_PER_PHASE, createVoyage, currentWater, nextWeather, advanceVoyage, settleQuests, landCatch };
 })();
 
 modules["animation.js"] = (() => {
@@ -729,7 +745,9 @@ function updateParticles(game, dt) {
 
 function fishLeap(game) {
   const { fishing } = game;
-  if (game.shot === 'cover') return { x: 758, y: 334, size: 550, angle: -.29, progress: .48 };
+  if (game.shot === 'cover') {
+    return { x: 758, y: 335, size: 550, angle: -.24, progress: .48, wake: { x: 866, y: 438 } };
+  }
   const hook = hookPosition(game);
   if (fishing.phase === 'caught') {
     const progress = clamp(fishing.elapsed / .9, 0, 1);
@@ -737,11 +755,11 @@ function fishLeap(game) {
     return { x: 369 + progress * 180, y: 486 - Math.sin(progress * Math.PI) * 156, size: 214, angle: -.73 + progress * 1.05, progress };
   }
   const jumpDuration = .44 + (fishing.fish?.fight.surge ?? 1) * .23;
-  if (fishing.surgeLeft <= 0) return null;
+  if (fishing.phase !== 'reeling' || fishing.surgeLeft <= 0) return null;
   const progress = clamp(1 - fishing.surgeLeft / jumpDuration, 0, 1);
   return {
     x: hook.x + 36 + progress * 40, y: hook.y - Math.sin(progress * Math.PI) * (game.fishing.fish.id === 'ninth-leviathan' ? 137 : 80),
-    size: game.fishing.fish.id === 'ninth-leviathan' ? 340 : 145, angle: -.69 + progress * .95, progress,
+    size: game.fishing.fish.id === 'ninth-leviathan' ? 340 : 145, angle: -.69 + progress * .95, progress, wake: hook,
   };
 }
 
@@ -958,7 +976,8 @@ modules["shots.js"] = (() => {
 const { burstParticles } = modules["animation.js"];
 const { createJournal, recordCatch } = modules["journal.js"];
 const { SPECIES } = modules["species.js"];
-const { createVoyage } = modules["voyage.js"];
+const { CASTS_PER_PHASE, createVoyage } = modules["voyage.js"];
+const { TIMES_OF_DAY, tideForDay } = modules["waters.js"];
 
 const subject = id => SPECIES.find(species => species.id === id);
 const shotNames = ['cover', 'cast', 'journal', 'map'];
@@ -1013,6 +1032,7 @@ function stageShot(name, game = createVoyage()) {
     time: name === 'map' ? 'pre-dawn' : 'midnight',
     log: stagedLog(coverLog, 17, 4280),
     gear: { ...game.gear, bait: 'star-lure', rod: 'bellwood' },
+    ownedGear: [...game.ownedGear, 'bellwood'],
     baitStock: { 'star-lure': 4 }, mapSelected: 1, shopRow: 1,
     stats: { caught: 57, rarities: 12, legendary: 1, stars: 3 },
     claimed: ['first-light', 'reef-round', 'keep-lantern', 'ink-stains', 'chart-reader', 'across-channel', 'golden-water'],
@@ -1023,12 +1043,18 @@ function stageShot(name, game = createVoyage()) {
     stamina: .35, distance: 62, maxDistance: 145, castDistance: .92, aim: .82,
     surgeIn: .37, surgeLeft: name === 'cover' ? 0 : .36, drag: .5, wear: .16,
   });
-  game.particles = burstParticles(seed + 92, name === 'cover' ? 779 : 670, 452, 'splash', 69).map((particle, index) => {
+  const spray = name === 'cover'
+    ? [...burstParticles(seed + 92, 866, 438, 'splash', 83), ...burstParticles(seed + 127, 746, 420, 'splash', 25)]
+    : burstParticles(seed + 92, 670, 452, 'splash', 69);
+  game.particles = spray.map((particle, index) => {
     const age = .08 + (index % 7) * .037;
     return { ...particle, age, x: particle.x + particle.vx * age * 2.3, y: particle.y + particle.vy * age * 1.8 };
   });
 
-  if (name === 'journal') {
+  if (name === 'journal' || name === 'map') {
+    const phase = (game.day - 1) * TIMES_OF_DAY.length + TIMES_OF_DAY.indexOf(game.time);
+    game.casts = phase * CASTS_PER_PHASE + 1;
+    game.tide = tideForDay(seed + game.day - 1);
     const unknown = new Set([7, 13, 15, 19, 22, 23, 28, 31, 34, 35, 37, 38, 39, 44]);
     game.journal = SPECIES.reduce((journal, specimen, index) => {
       if (unknown.has(index)) return journal;
@@ -1036,6 +1062,7 @@ function stageShot(name, game = createVoyage()) {
       return recordCatch(journal, catchEntry([specimen.id, kg, specimen.id === 'ninth-leviathan' ? 3106 : 95 + index * 18]));
     }, createJournal());
   }
+  if (name === 'journal') game.journalSelected = fish.id;
   return game;
 }
 
@@ -1377,7 +1404,7 @@ return { drawSkyAndSea };
 modules["render-boat.js"] = (() => {
 const { PALETTE, clamp, lerp } = modules["config.js"];
 const { castTarget, arcPoint, hookPosition, ROD_TIP } = modules["animation.js"];
-const { surgeStatus } = modules["fishing.js"];
+const { MAX_TENSION, surgeStatus, tensionZone } = modules["fishing.js"];
 const { ellipse, glow, panel, polygon, segment, star } = modules["canvas.js"];
 
 function boatBob(game) {
@@ -1474,14 +1501,14 @@ function drawRodAndLine(ctx, game, target = hookPosition(game)) {
   const fishing = game.fishing;
   const tight = fishing.phase === 'reeling' || fishing.phase === 'caught';
   const bob = boatBob(game);
-  const bend = tight ? fishing.tension * .175 : 0;
+  const bend = tight ? 64 * clamp(fishing.tension / MAX_TENSION, 0, 1) ** 1.65 : 0;
   const x = ROD_TIP.x + bend * .65;
   const y = ROD_TIP.y + bob + bend;
-  const lineColor = fishing.tension > 92 || surgeStatus(fishing) ? '#ffdaaa' : '#e3f4e5';
+  const lineColor = tensionZone(fishing.tension) === 'danger' || surgeStatus(fishing) ? '#ffdaaa' : '#e3f4e5';
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(211, 424 + bob);
-  ctx.quadraticCurveTo(250, 386 + bob - bend * .29, x, y);
+  ctx.quadraticCurveTo(250, 386 + bob - bend * .66, x, y);
   ctx.strokeStyle = '#0c1c2a';
   ctx.lineWidth = 6;
   ctx.stroke();
@@ -1572,7 +1599,7 @@ return { boatBob, drawBoatAndKeeper, drawRodAndLine, drawCastGuide, drawBobberAn
 })();
 
 modules["render-fish.js"] = (() => {
-const { ellipse, glow, polygon, segment, star } = modules["canvas.js"];
+const { ellipse, glow, segment, star } = modules["canvas.js"];
 
 function bodyPath(ctx) {
   ctx.beginPath();
@@ -1791,9 +1818,16 @@ function drawFaceAndPectoral(ctx, species) {
   }
 }
 
+function fishDimensions(species, size, flip) {
+  const { length, depth } = species.shape;
+  const slender = species.id === 'ninth-leviathan' ? .67 : 1;
+  return { width: size * (.8 + length * .16) * (flip ? -1 : 1), height: size * (.70 + depth * .30) * slender };
+}
+
 function fishMouth(species, x, y, size, angle, flip = false) {
-  const offsetX = -.48 * size * (.8 + species.shape.length * .16) * (flip ? -1 : 1);
-  const offsetY = .025 * size * (.70 + species.shape.depth * .30);
+  const { width, height } = fishDimensions(species, size, flip);
+  const offsetX = -.48 * width;
+  const offsetY = .025 * height;
   return { x: x + offsetX * Math.cos(angle) - offsetY * Math.sin(angle), y: y + offsetX * Math.sin(angle) + offsetY * Math.cos(angle) };
 }
 
@@ -1802,7 +1836,8 @@ function drawFish(ctx, species, x, y, size, angle = 0, flip = false, time = 0, s
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
-  ctx.scale(size * (.8 + species.shape.length * .16) * (flip ? -1 : 1), size * (.70 + species.shape.depth * .30));
+  const { width, height } = fishDimensions(species, size, flip);
+  ctx.scale(width, height);
   drawTail(ctx, species, Math.sin(time * 7.2) * .11, silhouette);
   drawDorsal(ctx, species, silhouette);
   bodyPath(ctx);
@@ -1820,16 +1855,23 @@ function drawFish(ctx, species, x, y, size, angle = 0, flip = false, time = 0, s
 }
 
 function drawLeapingFish(ctx, species, leap, time) {
-  const { x, y, size, angle, progress } = leap;
+  const { x, y, size, angle, progress, wake } = leap;
   const light = species.colors.glow;
   const wash = ctx.createRadialGradient(x, y + size * .18, 12, x, y + size * .18, size * .68);
   wash.addColorStop(0, light + '27');
   wash.addColorStop(1, '#00000000');
   ellipse(ctx, x, y + size * .18, size * .67, size * .39, wash);
+  if (wake) {
+    const radius = size * (.15 + progress * .23);
+    ellipse(ctx, wake.x, wake.y, radius * 1.14, radius * .15, '#89e6fa6a', true, 1.6);
+    ellipse(ctx, wake.x, wake.y, radius * .87, radius * .11, '#baf5ffb0', true, 2.2);
+    ellipse(ctx, wake.x, wake.y, radius * .52, radius * .07, '#e5fbfff0', true, 1.5);
+  }
   const flareX = x + size * .23;
   const flareY = y + size * .21;
-  for (let index = 0; index < 27; index++) {
-    const along = index / 27;
+  const drops = species.id === 'ninth-leviathan' ? 49 : 27;
+  for (let index = 0; index < drops; index++) {
+    const along = index / drops;
     const lift = Math.sin(along * Math.PI);
     const dropX = flareX + (along - .58) * size * .89 + Math.sin(index * 7) * size * .073;
     const dropY = flareY - lift * size * (.17 + (index % 4) * .061) + Math.cos(index * 6.7) * (7 + progress * 19);
@@ -1844,11 +1886,11 @@ return { fishMouth, drawFish, drawLeapingFish };
 })();
 
 modules["render-hud.js"] = (() => {
-const { FONT, PALETTE, clamp } = modules["config.js"];
+const { FONT, PALETTE, clamp, lerp } = modules["config.js"];
 const { dayWorth, formatCoins } = modules["economy.js"];
 const { equippedGear } = modules["gear.js"];
 const { RARITIES } = modules["species.js"];
-const { tensionZone, surgeStatus } = modules["fishing.js"];
+const { MAX_TENSION, TENSION_THRESHOLDS, tensionZone, surgeStatus } = modules["fishing.js"];
 const { currentWater } = modules["voyage.js"];
 const { hookPosition } = modules["animation.js"];
 const { caption, ellipse, glow, panel, polygon, segment, star } = modules["canvas.js"];
@@ -1915,10 +1957,10 @@ function drawCatchLog(ctx, game, x = 1022, y = 207, width = 230, compact = false
 }
 
 const zones = [
-  { name: 'SLACK', start: 0, end: 37, color: '#75a9dc' },
-  { name: 'SWEET', start: 37, end: 73, color: '#75e2bc' },
-  { name: 'STRAIN', start: 73, end: 93, color: '#ffcc77' },
-  { name: 'DANGER', start: 93, end: 112, color: '#ff8387' },
+  { name: 'SLACK', start: 0, color: '#75a9dc' },
+  { name: 'SWEET', start: TENSION_THRESHOLDS.sweet, color: '#75e2bc' },
+  { name: 'STRAIN', start: TENSION_THRESHOLDS.strain, color: '#ffcc77' },
+  { name: 'DANGER', start: TENSION_THRESHOLDS.danger, color: '#ff8387' },
 ];
 
 function drawTensionGauge(ctx, game) {
@@ -1935,15 +1977,16 @@ function drawTensionGauge(ctx, game) {
   caption(ctx, Math.round(fishing.tension) + '%', x + width - 17, y + 28, { size: 25, color: PALETTE.paper, align: 'right' });
   const trackX = x + 16;
   const trackWidth = width - 32;
-  for (const part of zones) {
-    const from = trackX + trackWidth * part.start / 112;
-    const span = trackWidth * (part.end - part.start) / 112;
-    ctx.globalAlpha = danger && part.name === 'DANGER' ? .76 + Math.sin(game.clock * 9) * .22 : .92;
-    panel(ctx, from, y + 43, span - 2, 20, { fill: part.color, stroke: null, radius: 3 });
+  const trackPosition = tension => lerp(trackX, trackX + trackWidth, clamp(tension / MAX_TENSION, 0, 1));
+  zones.forEach((part, index) => {
+    const from = trackPosition(part.start);
+    const span = trackPosition(zones[index + 1]?.start ?? MAX_TENSION) - from;
+    ctx.globalAlpha = danger && part.name === 'DANGER' ? .91 + Math.sin(game.clock * 9) * .09 : .92;
+    panel(ctx, from, y + 43, span, 20, { fill: part.color, stroke: null, radius: 2 });
     ctx.globalAlpha = 1;
     caption(ctx, part.name, from + span / 2, y + 83, { size: 12, color: part.color, tracking: .72, align: 'center' });
-  }
-  const needle = trackX + clamp(fishing.tension / 112, 0, 1) * trackWidth;
+  });
+  const needle = trackPosition(fishing.tension);
   polygon(ctx, [[needle - 7, y + 37], [needle + 7, y + 37], [needle, y + 49]], '#fff5dd', '#0c192a', 1.3);
   segment(ctx, needle, y + 47, needle, y + 66, '#19223c', 2);
   if (fishing.wear > .04) segment(ctx, trackX, y + 94, trackX + trackWidth * fishing.wear, y + 94, PALETTE.red, 2);
@@ -2058,10 +2101,12 @@ return { NAV_BUTTONS, drawHud, drawCatchLog, drawTensionGauge, drawStaminaAndDis
 modules["render-screens.js"] = (() => {
 const { FONT, PALETTE } = modules["config.js"];
 const { formatCoins } = modules["economy.js"];
-const { GEAR_GROUPS, RECIPES, shopCatalog } = modules["gear.js"];
+const { CATCH_CARD_DELAY } = modules["fishing.js"];
+const { BAITS, RECIPES, shopCatalog } = modules["gear.js"];
 const { bestCatch, discoveredCount, journalGridCells } = modules["journal.js"];
 const { questProgress } = modules["quests.js"];
 const { RARITIES, SPECIES } = modules["species.js"];
+const { nextWeather } = modules["voyage.js"];
 const { WATERS } = modules["waters.js"];
 const { caption, ellipse, glow, panel, polygon, segment, star } = modules["canvas.js"];
 const { drawFish } = modules["render-fish.js"];
@@ -2078,7 +2123,9 @@ const title = { font: FONT.title, weight: 600 };
 const textMuted = { color: PALETTE.muted, size: 13 };
 
 function chartNode(water) {
-  return { x: CHART.x + 32 + water.mapX * (CHART.w - 60), y: CHART.y + 18 + water.mapY * (CHART.h - 70), w: 130, h: 42 };
+  const x = CHART.x + 32 + water.mapX * (CHART.w - 60);
+  const y = CHART.y + 18 + water.mapY * (CHART.h - 70);
+  return { x, y, label: { x: x - 65, y: y + 15, w: 130, h: 36 } };
 }
 
 function shopItems(game) {
@@ -2105,15 +2152,24 @@ function drawTitleScreen(ctx) {
 
 function drawSidebar(ctx, game, drawScene) {
   const { x, y, w, h } = SIDEBAR;
+  const journal = game.screen === 'journal';
+  const previewHeight = journal ? 164 : h;
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 10);
+  ctx.roundRect(x, y, w, previewHeight, 10);
   ctx.clip();
-  panel(ctx, x, y, w, h, { fill: '#102339', stroke: null, radius: 0 });
-  ctx.translate(x - 1, y + 30);
-  ctx.scale(.287, .49);
+  panel(ctx, x, y, w, previewHeight, { fill: '#102339', stroke: null, radius: 0 });
+  ctx.translate(x - 1, y + (journal ? -4 : 30));
+  ctx.scale(.287, journal ? .32 : .49);
   drawScene(ctx, game, true);
   ctx.restore();
+
+  if (journal) {
+    drawJournalEntry(ctx, game, x, y + previewHeight, w, h - previewHeight);
+    caption(ctx, 'FIELD NOTES', x + 13, y + 26, { size: 12, tracking: 1.8, color: PALETTE.gold });
+    panel(ctx, x, y, w, h, { fill: null, stroke: '#718b99', radius: 10 });
+    return;
+  }
 
   const footer = ctx.createLinearGradient(0, y + h - 72, 0, y + h);
   footer.addColorStop(0, '#09162600');
@@ -2127,17 +2183,64 @@ function drawSidebar(ctx, game, drawScene) {
   caption(ctx, showFish ? fish.name : WATERS.find(water => water.id === game.water).name, x + 13, y + h - 15, { ...title, size: 20, maxWidth: w - 26 });
 }
 
+function drawJournalEntry(ctx, game, x, y, w, h) {
+  const selected = game.journalSelected ?? bestCatch(game.journal)?.id;
+  const species = SPECIES.find(fish => fish.id === selected);
+  const entry = species && game.journal.entries[selected];
+  const left = x + 13;
+  const right = x + w - 13;
+  panel(ctx, x, y, w, h, { fill: '#0c1828', stroke: null, radius: [0, 0, 10, 10] });
+  segment(ctx, x + 1, y, x + w - 1, y, '#718b99');
+  caption(ctx, entry ? species.name : 'Undiscovered', left, y + 25, { ...title, size: 21, maxWidth: w - 26 });
+  const water = WATERS.find(water => water.id === species?.water);
+  if (!entry) {
+    caption(ctx, water ? `Fish ${water.name} to discover it.` : 'Land a fish to reveal its entry.', left, y + 51, textMuted);
+    return;
+  }
+
+  ctx.font = `600 13px ${FONT.hud}`;
+  let line = '';
+  let baseline = y + 45;
+  for (const word of species.blurb.split(' ')) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (ctx.measureText(candidate).width > w - 26) {
+      caption(ctx, line, left, baseline, textMuted);
+      baseline += 16;
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  caption(ctx, line, left, baseline, textMuted);
+  segment(ctx, left, y + 84, right, y + 84, '#405a68');
+  const rarity = species.rarity[0].toUpperCase() + species.rarity.slice(1);
+  const details = [
+    ['Home water', water.name],
+    ['Rarity', rarity, RARITIES[species.rarity].color],
+    ['Weight range', `${species.minKg}–${species.maxKg} kg`],
+    ['Best caught', `${entry.bestKg.toFixed(1)} kg · ${entry.count} landed`, PALETTE.gold],
+  ];
+  details.forEach(([label, value, color], index) => {
+    const rowY = y + 102 + index * 17;
+    caption(ctx, label, left, rowY, textMuted);
+    caption(ctx, value, right, rowY, { size: 13, align: 'right', color });
+  });
+}
+
 function drawJournalScreen(ctx, game) {
   panel(ctx, 24, 103, 940, 550, { fill: '#0c1828f6', stroke: '#7893a1', radius: 12 });
   caption(ctx, 'Lantern Journal', 43, 144, { ...title, size: 39 });
-  caption(ctx, `${discoveredCount(game.journal)} of 48 species`, 322, 143, { size: 24, color: PALETTE.gold });
+  const titleWidth = ctx.measureText('Lantern Journal').width;
+  caption(ctx, `${discoveredCount(game.journal)} of ${SPECIES.length} species`, 43 + titleWidth + 22, 143, { size: 24, color: PALETTE.gold });
   let legendX = 47;
   for (const [name, rarity] of Object.entries(RARITIES)) {
     star(ctx, legendX, 172, 5, rarity.color);
     caption(ctx, name[0].toUpperCase() + name.slice(1), legendX + 10, 177, { size: 13, color: rarity.color });
     legendX += 109;
   }
-  caption(ctx, 'Select a fish to read its entry', 944, 175, { ...textMuted, align: 'right' });
+  caption(ctx, 'Arrow keys / Click to select', 944, 175, { ...textMuted, align: 'right' });
+  const best = bestCatch(game.journal);
+  const selected = game.journalSelected ?? best?.id;
   const cells = journalGridCells(game.journal);
   for (let index = 0; index < cells.length; index++) {
     const { species, entry } = cells[index];
@@ -2145,10 +2248,10 @@ function drawJournalScreen(ctx, game) {
     const row = Math.floor(index / JOURNAL_GRID.columns);
     const x = JOURNAL_GRID.x + column * JOURNAL_GRID.w;
     const y = JOURNAL_GRID.y + row * JOURNAL_GRID.h;
-    const selected = game.journalSelected === species.id;
+    const active = selected === species.id;
     const ink = RARITIES[species.rarity].color;
     panel(ctx, x, y, JOURNAL_GRID.w - 6, JOURNAL_GRID.h - 5, {
-      fill: entry ? '#192b3c' : '#111d2d', stroke: selected ? PALETTE.gold : entry ? ink + '79' : '#385263', radius: 5,
+      fill: entry ? '#192b3c' : '#111d2d', stroke: active ? PALETTE.gold : entry ? ink + '79' : '#385263', radius: 5,
     });
     drawFish(ctx, species, x + 53, y + 24, 60, -.06, false, 0, entry ? '' : '#37495b');
     if (entry) {
@@ -2157,19 +2260,14 @@ function drawJournalScreen(ctx, game) {
       caption(ctx, '—', x + 53, y + 48, { size: 12, align: 'center', color: '#8babb1' });
     }
   }
-  const selected = SPECIES.find(species => species.id === game.journalSelected);
-  const best = bestCatch(game.journal);
-  const specimen = selected ?? SPECIES.find(species => species.id === best?.id);
-  const entry = specimen && game.journal.entries[specimen.id];
+  const specimen = SPECIES.find(species => species.id === best?.id);
   const bestLabel = best ? `${best.name}  ·  ${best.kg.toFixed(1)} kg  ·  ${formatCoins(best.coins)}` : 'Land a fish to begin your journal';
   panel(ctx, 36, 558, 899, 81, { fill: '#17283a', stroke: '#bea177', radius: 7 });
-  if (entry) drawFish(ctx, specimen, 108, 598, 110, -.11, false, game.clock);
+  if (specimen) drawFish(ctx, specimen, 108, 598, 110, -.11, false, game.clock);
   else star(ctx, 106, 598, 23, '#c9b384');
-  caption(ctx, selected ? (entry ? 'FIELD NOTES' : 'UNDISCOVERED') : 'BEST CATCH', 178, 583, { size: 12, tracking: 1.55, color: PALETTE.gold });
-  const info = selected ? (entry ? `${selected.name}  ·  ${entry.bestKg.toFixed(1)} kg best  ·  ${entry.count} landed`
-    : `Fish ${WATERS.find(water => water.id === selected.water).name} to discover this species.`) : bestLabel;
-  caption(ctx, info, 177, 610, { ...title, size: 23, maxWidth: 735 });
-  if (entry) caption(ctx, specimen.blurb, 178, 631, { ...textMuted, maxWidth: 738 });
+  caption(ctx, 'BEST CATCH', 178, 583, { size: 12, tracking: 1.55, color: PALETTE.gold });
+  caption(ctx, bestLabel, 177, 610, { ...title, size: 23, maxWidth: 735 });
+  if (specimen && specimen.id !== selected) caption(ctx, specimen.blurb, 178, 631, { ...textMuted, maxWidth: 738 });
 }
 
 const COASTS = [
@@ -2224,7 +2322,7 @@ function drawChart(ctx, game) {
   }
   ctx.setLineDash([]);
   WATERS.forEach((water, index) => {
-    const { x, y } = chartNode(water);
+    const { x, y, label } = chartNode(water);
     const owned = game.unlocked.includes(water.id);
     const selected = game.mapSelected === index;
     const color = owned ? PALETTE.teal : PALETTE.gold;
@@ -2232,14 +2330,27 @@ function drawChart(ctx, game) {
     ellipse(ctx, x, y, selected ? 12 : 9, selected ? 12 : 9, '#182b3e', false);
     ellipse(ctx, x, y, selected ? 12 : 9, selected ? 12 : 9, color, true, selected ? 2 : 1);
     caption(ctx, String(index + 1), x, y + 4, { size: 10, align: 'center', color });
-    const labelX = x - 65;
-    const labelY = y + 15;
-    panel(ctx, labelX, labelY, 130, 36, { fill: '#122336ee', stroke: selected ? color : '#738a8e', radius: 4 });
-    caption(ctx, water.name, x, labelY + 15, { size: 12, align: 'center', maxWidth: 120 });
-    caption(ctx, water.id === game.water ? 'HERE' : owned ? 'OPEN' : formatCoins(water.unlockCoins), x, labelY + 29, { size: 11, color, align: 'center' });
+    panel(ctx, label.x, label.y, label.w, label.h, { fill: '#122336ee', stroke: selected ? color : '#738a8e', radius: 4 });
+    caption(ctx, water.name, x, label.y + 15, { size: 12, align: 'center', maxWidth: 120 });
+    caption(ctx, water.id === game.water ? 'HERE' : owned ? 'OPEN' : formatCoins(water.unlockCoins), x, label.y + 29, { size: 11, color, align: 'center' });
   });
   ctx.restore();
+  const bonus = Math.round(game.tide.bonus * 100);
+  const weather = nextWeather(game);
+  panel(ctx, CHART.x + 10, 466, CHART.w - 20, 30, { fill: '#122336ee', stroke: '#587681', radius: 5 });
+  caption(ctx, `${game.tide.name} · ${bonus >= 0 ? '+' : ''}${bonus}% bite rate`, CHART.x + 21, 486, { size: 13, color: PALETTE.teal });
+  caption(ctx, `Next weather · ${weather[0].toUpperCase()}${weather.slice(1)}`, CHART.x + CHART.w - 21, 486, { size: 13, align: 'right' });
   caption(ctx, WATERS[game.mapSelected].tagline, CHART.x + 10, 528, { ...textMuted, size: 14 });
+}
+
+function shopEffect(item) {
+  const percent = bonus => `+${Math.round(bonus * 100)}%`;
+  if (item.cost) item = BAITS.find(bait => bait.id === item.id);
+  if (item.reach !== undefined) return `${percent(item.reach - 1)} reach · +${item.strike}s strike window · ${percent(item.flex - 1)} flex`;
+  if (item.speed !== undefined) return `${percent(item.speed - 1)} retrieve speed · ${percent(item.control - 1)} control`;
+  if (item.strength !== undefined) return `${percent(item.strength - 1)} line strength`;
+  if (item.stability !== undefined) return `${percent(item.stability - 1)} boat stability`;
+  return `${percent(item.bite)} bite · ${percent(item.rarity)} rarity · +${item.strike}s strike window`;
 }
 
 function drawShop(ctx, game) {
@@ -2253,7 +2364,8 @@ function drawShop(ctx, game) {
     panel(ctx, x, SHOP_TAB_STRIP.y, 50, SHOP_TAB_STRIP.h, { fill: active ? '#284651' : '#172a3b', stroke: active ? PALETTE.teal : '#465f72', radius: 5 });
     caption(ctx, tabNames[index], x + 25, 168, { size: 12, align: 'center', color: active ? PALETTE.teal : PALETTE.paper });
   });
-  shopItems(game).forEach((item, index) => {
+  const items = shopItems(game);
+  items.forEach((item, index) => {
     const y = SHOP_ROWS.y + SHOP_ROWS.h * index;
     const active = game.shopRow === index;
     const equipped = item.kind && game.gear[item.kind] === item.id;
@@ -2265,12 +2377,12 @@ function drawShop(ctx, game) {
     caption(ctx, item.name, SHOP_ROWS.x + 12, y + 26, { size: 16 });
     caption(ctx, detail, SHOP_ROWS.x + SHOP_ROWS.w - 10, y + 26, { size: item.cost ? 12 : 15, align: 'right', color: equipped && owned ? PALETTE.teal : PALETTE.gold });
   });
-  const selected = shopItems(game)[game.shopRow];
-  const description = game.shopTab === 'craft'
-    ? `Scale ${game.materials.scale}   Shell ${game.materials.shell}   Star-sand ${game.materials['star-sand']}`
-    : selected?.desc;
-  if (description) caption(ctx, description, 624, 490, { ...textMuted, maxWidth: 321 });
-  caption(ctx, game.shopTab === 'craft' ? 'C / Enter craft    ·    ← / → shop tabs' : '↑ / ↓ select    Enter buy    ·    C craft', 624, 519, { size: 13, color: PALETTE.gold });
+  const selected = items[game.shopRow];
+  if (selected) caption(ctx, shopEffect(selected), 624, 489, { ...textMuted, maxWidth: 321 });
+  if (game.shopTab === 'craft') {
+    caption(ctx, `Scale ${game.materials.scale}   Shell ${game.materials.shell}   Star-sand ${game.materials['star-sand']}`, 624, 507, textMuted);
+  }
+  caption(ctx, game.shopTab === 'craft' ? 'C / Enter craft    ·    ← / → shop tabs' : '↑ / ↓ select    Enter buy    ·    C craft', 624, game.shopTab === 'craft' ? 525 : 519, { size: 13, color: PALETTE.gold });
 }
 
 function drawQuests(ctx, game) {
@@ -2306,7 +2418,7 @@ function drawMapAndShopScreen(ctx, game) {
 function drawCatchCard(ctx, game) {
   const fish = game.catchCard;
   const species = SPECIES.find(entry => entry.id === fish?.id);
-  if (!species || game.fishing.elapsed < .75) return;
+  if (!species || game.fishing.elapsed < CATCH_CARD_DELAY) return;
   const ink = RARITIES[fish.rarity].color;
   panel(ctx, 390, 177, 588, 341, { fill: '#0e1b2def', stroke: ink, radius: 14, line: 2 });
   caption(ctx, fish.rarity.toUpperCase() + ' CATCH', 419, 213, { size: 15, tracking: 2.4, color: ink });
@@ -2351,9 +2463,10 @@ const { FIELD, PALETTE, STEP, clamp } = modules["config.js"];
 const { hashStringToSeed } = modules["random.js"];
 const { WATERS } = modules["waters.js"];
 const { BAITS, applyPurchase, craftLure, equipBait, equippedGear } = modules["gear.js"];
-const { journalGridCells } = modules["journal.js"];
+const { bestCatch } = modules["journal.js"];
+const { SPECIES } = modules["species.js"];
 const { formatCoins } = modules["economy.js"];
-const { fishingStep, releaseCast, resetFishing, scheduleBite, setDrag, startCharge, strike, surgeStatus } = modules["fishing.js"];
+const { CATCH_CARD_DELAY, fishingStep, releaseCast, resetFishing, scheduleBite, setDrag, startCharge, strike, surgeStatus } = modules["fishing.js"];
 const { advanceVoyage, createVoyage, currentWater, landCatch, settleQuests } = modules["voyage.js"];
 const { burstParticles, fishLeap, hookPosition, updateParticles } = modules["animation.js"];
 const { loadGame, saveGame } = modules["storage.js"];
@@ -2370,6 +2483,35 @@ const {
   drawTitleScreen, JOURNAL_GRID, QUEST_BUTTON, SHOP_ROWS, SHOP_TABS, SHOP_TAB_STRIP, shopItems,
 } = modules["render-screens.js"];
 
+function drawStrikingFish(ctx, fish, hook, clock) {
+  const size = 165;
+  const angle = .13 + Math.sin(clock * 4.1) * .05;
+  const offset = fishMouth(fish, 0, 0, size, angle);
+  const x = hook.x - offset.x;
+  const y = hook.y - offset.y + 17;
+  const surface = hook.y - 7;
+  const reach = size * .58;
+
+  ctx.save();
+  ctx.globalAlpha = .28;
+  drawFish(ctx, fish, x, y, size, angle, false, clock);
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x - reach, surface - size, reach * 2, size, 0);
+  ctx.clip();
+  drawFish(ctx, fish, x, y, size, angle, false, clock);
+  ctx.restore();
+
+  ellipse(ctx, x + 9, surface + 1, 88, 11, '#9fdfef82', true, 1.5);
+  ctx.beginPath();
+  ctx.ellipse(x + 12, surface + 1, 69, 7, 0, .12, Math.PI * .90);
+  ctx.strokeStyle = '#d7fcffd6';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
 function drawFishingScene(ctx, game, sidebar = false) {
   const { fishing, clock } = game;
   drawSkyAndSea(ctx, game);
@@ -2380,16 +2522,18 @@ function drawFishingScene(ctx, game, sidebar = false) {
   if (leap && fishing.fish) {
     drawLeapingFish(ctx, fishing.fish, leap, clock);
     endpoint = fishMouth(fishing.fish, leap.x, leap.y, leap.size, leap.angle);
-  } else if (fishing.fish && (fishing.phase === 'reeling' || fishing.phase === 'bite')) {
-    const size = fishing.phase === 'bite' ? 165 : 126;
+  } else if (fishing.fish && fishing.phase === 'bite') {
+    drawStrikingFish(ctx, fishing.fish, endpoint, clock);
+  } else if (fishing.fish && fishing.phase === 'reeling') {
+    const size = 126;
     const angle = .22 + Math.sin(clock * 4.1) * .11;
     const offset = fishMouth(fishing.fish, 0, 0, size, angle);
     const x = endpoint.x - offset.x;
     const y = endpoint.y - offset.y;
     ctx.save();
-    ctx.globalAlpha = fishing.phase === 'bite' ? .79 : .94;
+    ctx.globalAlpha = .94;
     drawFish(ctx, fishing.fish, x, y, size, angle, false, clock);
-    if (fishing.phase === 'reeling' && surgeStatus(fishing) === 'warning') {
+    if (surgeStatus(fishing) === 'warning') {
       ctx.globalAlpha = .52 + Math.sin(clock * 24) * .38;
       glow(ctx, x - 31, y, 37, '#ffcaa9a6');
     }
@@ -2457,7 +2601,7 @@ function launch(canvas, status, game) {
   const fishing = game.fishing;
   let chargeOwner = null;
   let castGear = null;
-  let reelOwner = null;
+  const reelInputs = new Set();
   let accumulator = 0;
   let lastTime = null;
   const announce = text => { status.textContent = text; };
@@ -2478,7 +2622,7 @@ function launch(canvas, status, game) {
     }
     if (fishing.phase === 'charging') resetFishing(fishing);
     chargeOwner = null;
-    reelOwner = null;
+    reelInputs.clear();
     if (screen === 'help' && game.screen !== 'help') game.returnScreen = game.screen;
     const close = game.screen === screen && screen !== 'play';
     game.screen = close ? (screen === 'help' ? game.returnScreen : 'play') : screen;
@@ -2531,6 +2675,12 @@ function launch(canvas, status, game) {
     notice(`Bait equipped · ${bait.name}`);
   }
 
+  function selectJournalCell(index) {
+    const species = SPECIES[index];
+    game.journalSelected = species.id;
+    announce(game.journal.entries[species.id] ? `${species.name}. ${species.blurb}` : 'Undiscovered species');
+  }
+
   function pointMenu(action) {
     const { x, y } = action;
     const nav = NAV_BUTTONS.find(button => inside(x, y, button));
@@ -2541,17 +2691,16 @@ function launch(canvas, status, game) {
     if (game.screen === 'journal') {
       const column = Math.floor((x - JOURNAL_GRID.x) / JOURNAL_GRID.w);
       const row = Math.floor((y - JOURNAL_GRID.y) / JOURNAL_GRID.h);
-      if (column >= 0 && column < 8 && row >= 0 && row < 6) {
-        const cell = journalGridCells(game.journal)[row * 8 + column];
-        game.journalSelected = cell.species.id;
-        announce(cell.entry ? `${cell.species.name}. ${cell.species.blurb}` : 'Undiscovered species');
+      const index = row * JOURNAL_GRID.columns + column;
+      if (column >= 0 && column < JOURNAL_GRID.columns && row >= 0 && index < SPECIES.length) {
+        selectJournalCell(index);
       }
       return true;
     }
     if (game.screen === 'map') {
       const node = WATERS.findIndex(water => {
-        const button = chartNode(water);
-        return inside(x, y, { ...button, x: button.x - 64, y: button.y - 12, h: 63 });
+        const marker = chartNode(water);
+        return inside(x, y, marker.label) || Math.hypot(x - marker.x, y - marker.y) <= 12;
       });
       if (node >= 0) chooseWater(node);
       if (inside(x, y, QUEST_BUTTON)) game.questIndex += 3;
@@ -2568,6 +2717,15 @@ function launch(canvas, status, game) {
       return true;
     }
     return false;
+  }
+
+  function journalKey(code) {
+    const columns = JOURNAL_GRID.columns;
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[code];
+    if (step === undefined) return;
+    const selected = game.journalSelected ?? bestCatch(game.journal)?.id;
+    const index = SPECIES.findIndex(species => species.id === selected);
+    selectJournalCell(index < 0 ? 0 : (index + step + SPECIES.length) % SPECIES.length);
   }
 
   function mapKey(code) {
@@ -2638,10 +2796,11 @@ function launch(canvas, status, game) {
         }
         chargeOwner = null;
       }
-      if (reelOwner === code) reelOwner = null;
+      reelInputs.delete(code);
       return;
     }
-    if (code === 'Pointer' && pointMenu(event)) return;
+    const reeling = game.screen === 'play' && fishing.phase === 'reeling';
+    if (code === 'Pointer' && !reeling && pointMenu(event)) return;
     if (code === 'KeyA') {
       game.ambient = !game.ambient;
       audio.setAmbient(game.ambient);
@@ -2652,7 +2811,7 @@ function launch(canvas, status, game) {
     if (destination) return changeScreen(destination);
     if (code === 'Escape') return changeScreen(game.screen === 'help' ? 'help' : 'play');
     if (game.screen === 'map') return mapKey(code);
-    if (game.screen === 'journal') return;
+    if (game.screen === 'journal') return journalKey(code);
     if (game.screen === 'help' && (code === 'Pointer' || code === 'Space')) return changeScreen('help');
     if (game.screen === 'title' && ['Space', 'Enter', 'Pointer'].includes(code)) return changeScreen('play');
     if (game.screen !== 'play') return;
@@ -2661,7 +2820,7 @@ function launch(canvas, status, game) {
     if (code !== 'Space' && code !== 'Pointer') return;
 
     const previous = fishing.phase;
-    if (previous === 'caught' && fishing.elapsed < .65) return;
+    if (previous === 'caught' && fishing.elapsed < CATCH_CARD_DELAY) return;
     if (['caught', 'escaped', 'linebreak'].includes(previous)) {
       resetFishing(fishing);
       game.catchCard = null;
@@ -2671,10 +2830,10 @@ function launch(canvas, status, game) {
       chargeOwner = code;
     } else if (fishing.phase === 'waiting' || fishing.phase === 'bite') {
       strike(fishing);
-      if (fishing.phase === 'reeling') reelOwner = code;
+      if (fishing.phase === 'reeling') reelInputs.add(code);
       phaseEffects(previous);
     } else if (fishing.phase === 'reeling') {
-      reelOwner = code;
+      reelInputs.add(code);
     }
   }
 
@@ -2690,7 +2849,7 @@ function launch(canvas, status, game) {
     const previous = fishing.phase;
     const previousSurge = surgeStatus(fishing);
     const age = fishing.elapsed;
-    fishingStep(fishing, dt, reelOwner !== null);
+    fishingStep(fishing, dt, reelInputs.size > 0);
     if (fishing.phase === 'casting' && fishing.elapsed >= fishing.flightTime) {
       scheduleBite(fishing, currentWater(game), game.time, game.weather, game.tide, castGear);
     }
@@ -2706,7 +2865,7 @@ function launch(canvas, status, game) {
         game.shake = 2.7;
         game.particles.push(...burstParticles(game.seed + Math.floor(game.clock * 31), hook.x, hook.y, 'splash', 31));
       }
-      audio.reel(game.clock, fishing.tension, reelOwner !== null);
+      audio.reel(game.clock, fishing.tension, reelInputs.size > 0);
     }
     phaseEffects(previous);
   }

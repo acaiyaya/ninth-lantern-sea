@@ -32,15 +32,26 @@ export function currentWater(game) {
   return WATERS.find(water => water.id === game.water) ?? WATERS[0];
 }
 
+function weatherForPhase(seed, phase) {
+  if (phase === 0) return 'clear';
+  const isMidnight = phase % TIMES_OF_DAY.length === TIMES_OF_DAY.indexOf('midnight');
+  if (isMidnight && Math.floor(phase / TIMES_OF_DAY.length) % 3 === 0) return 'aurora';
+  const forecast = createSeededRandom(seed ^ Math.imul(phase + 1, 0x9e3779b1));
+  return WEATHERS[Math.floor(forecast() * WEATHERS.length)];
+}
+
+export function nextWeather(game) {
+  const currentPhase = Math.floor(Math.max(0, game.casts - 1) / CASTS_PER_PHASE);
+  return weatherForPhase(game.seed, currentPhase + 1);
+}
+
 export function advanceVoyage(game) {
   game.day = 1 + Math.floor(game.casts / CASTS_PER_DAY);
   if (game.casts > 0 && game.casts % CASTS_PER_DAY === 0) game.log = [];
   const phase = Math.floor(game.casts / CASTS_PER_PHASE);
   game.time = TIMES_OF_DAY[phase % TIMES_OF_DAY.length];
   game.tide = tideForDay(game.seed + game.day - 1);
-  const forecast = createSeededRandom(game.seed ^ Math.imul(phase + 1, 0x9e3779b1));
-  game.weather = phase === 0 ? 'clear' : WEATHERS[Math.floor(forecast() * WEATHERS.length)];
-  if (game.time === 'midnight' && (game.day - 1) % 3 === 0) game.weather = 'aurora';
+  game.weather = weatherForPhase(game.seed, phase);
   game.casts++;
 }
 

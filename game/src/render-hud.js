@@ -1,8 +1,8 @@
-import { FONT, PALETTE, clamp } from './config.js';
+import { FONT, PALETTE, clamp, lerp } from './config.js';
 import { dayWorth, formatCoins } from './economy.js';
 import { equippedGear } from './gear.js';
 import { RARITIES } from './species.js';
-import { tensionZone, surgeStatus } from './fishing.js';
+import { MAX_TENSION, TENSION_THRESHOLDS, tensionZone, surgeStatus } from './fishing.js';
 import { currentWater } from './voyage.js';
 import { hookPosition } from './animation.js';
 import { caption, ellipse, glow, panel, polygon, segment, star } from './canvas.js';
@@ -69,10 +69,10 @@ export function drawCatchLog(ctx, game, x = 1022, y = 207, width = 230, compact 
 }
 
 const zones = [
-  { name: 'SLACK', start: 0, end: 37, color: '#75a9dc' },
-  { name: 'SWEET', start: 37, end: 73, color: '#75e2bc' },
-  { name: 'STRAIN', start: 73, end: 93, color: '#ffcc77' },
-  { name: 'DANGER', start: 93, end: 112, color: '#ff8387' },
+  { name: 'SLACK', start: 0, color: '#75a9dc' },
+  { name: 'SWEET', start: TENSION_THRESHOLDS.sweet, color: '#75e2bc' },
+  { name: 'STRAIN', start: TENSION_THRESHOLDS.strain, color: '#ffcc77' },
+  { name: 'DANGER', start: TENSION_THRESHOLDS.danger, color: '#ff8387' },
 ];
 
 export function drawTensionGauge(ctx, game) {
@@ -89,15 +89,16 @@ export function drawTensionGauge(ctx, game) {
   caption(ctx, Math.round(fishing.tension) + '%', x + width - 17, y + 28, { size: 25, color: PALETTE.paper, align: 'right' });
   const trackX = x + 16;
   const trackWidth = width - 32;
-  for (const part of zones) {
-    const from = trackX + trackWidth * part.start / 112;
-    const span = trackWidth * (part.end - part.start) / 112;
-    ctx.globalAlpha = danger && part.name === 'DANGER' ? .76 + Math.sin(game.clock * 9) * .22 : .92;
-    panel(ctx, from, y + 43, span - 2, 20, { fill: part.color, stroke: null, radius: 3 });
+  const trackPosition = tension => lerp(trackX, trackX + trackWidth, clamp(tension / MAX_TENSION, 0, 1));
+  zones.forEach((part, index) => {
+    const from = trackPosition(part.start);
+    const span = trackPosition(zones[index + 1]?.start ?? MAX_TENSION) - from;
+    ctx.globalAlpha = danger && part.name === 'DANGER' ? .91 + Math.sin(game.clock * 9) * .09 : .92;
+    panel(ctx, from, y + 43, span, 20, { fill: part.color, stroke: null, radius: 2 });
     ctx.globalAlpha = 1;
     caption(ctx, part.name, from + span / 2, y + 83, { size: 12, color: part.color, tracking: .72, align: 'center' });
-  }
-  const needle = trackX + clamp(fishing.tension / 112, 0, 1) * trackWidth;
+  });
+  const needle = trackPosition(fishing.tension);
   polygon(ctx, [[needle - 7, y + 37], [needle + 7, y + 37], [needle, y + 49]], '#fff5dd', '#0c192a', 1.3);
   segment(ctx, needle, y + 47, needle, y + 66, '#19223c', 2);
   if (fishing.wear > .04) segment(ctx, trackX, y + 94, trackX + trackWidth * fishing.wear, y + 94, PALETTE.red, 2);

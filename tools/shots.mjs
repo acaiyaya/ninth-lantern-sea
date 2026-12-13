@@ -44,8 +44,9 @@ async function capture(url, output) {
 try {
   const address = await waitForServer();
   for (const { name, query } of shots) {
-    const target = join(screenshots, basename(name, '.jpg') + '.png');
-    const temporary = target + '.tmp';
+    const stem = join(screenshots, basename(name, '.jpg'));
+    const target = stem + '.png';
+    const temporary = stem + '.tmp.png';
     try {
       await capture(address + '/' + query, temporary);
       await rename(temporary, target);

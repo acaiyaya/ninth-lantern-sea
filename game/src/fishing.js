@@ -7,6 +7,9 @@ import { equippedGear } from './gear.js';
 export const PHASES = ['idle', 'charging', 'casting', 'waiting', 'bite', 'reeling', 'caught', 'escaped', 'linebreak'];
 export const DRAG_LEVELS = [0.25, 0.5, 0.75, 1];
 export const SURGE_WARNING = .6;
+export const CATCH_CARD_DELAY = .75;
+export const MAX_TENSION = 112;
+export const TENSION_THRESHOLDS = { sweet: 37, strain: 73, danger: 84 };
 
 export function createFishingState(seed = 0) {
   return {
@@ -81,9 +84,9 @@ export function strike(state) {
 }
 
 export function tensionZone(tension) {
-  if (tension > 92) return 'danger';
-  if (tension >= 73) return 'strain';
-  if (tension >= 37) return 'sweet';
+  if (tension >= TENSION_THRESHOLDS.danger) return 'danger';
+  if (tension >= TENSION_THRESHOLDS.strain) return 'strain';
+  if (tension >= TENSION_THRESHOLDS.sweet) return 'sweet';
   return 'slack';
 }
 
@@ -116,7 +119,7 @@ export function reelStep(state, dt, reeling, drag = state.drag) {
   const pull = running ? 83 * fight.surge : 0;
   const load = (15 + 22 * drag + strength * 13 + pull) / settings.control;
   const release = 46 + 7 * settings.control - (running ? strength * 19 : 0);
-  state.tension = clamp(state.tension + (reeling ? load : -release) * dt, 0, 112);
+  state.tension = clamp(state.tension + (reeling ? load : -release) * dt, 0, MAX_TENSION);
 
   const drain = { slack: -.105, sweet: .245, strain: .35, danger: .24 }[zone];
   const staminaChange = reeling || zone !== 'slack' ? drain / fight.stamina : -.092;
@@ -125,7 +128,7 @@ export function reelStep(state, dt, reeling, drag = state.drag) {
   const retreat = (running ? 23 : zone === 'slack' ? 9 : 3) * strength * (.48 + .52 * state.stamina);
   state.distance = clamp(state.distance + (reeling ? (running ? retreat * .38 : 0) - gain : retreat) * dt, 0, state.maxDistance);
 
-  const wearing = state.tension > 92 ? (state.tension - 84) / 43 : state.tension >= 73 ? .055 : -.28;
+  const wearing = state.tension > 92 ? (state.tension - 84) / 43 : state.tension >= TENSION_THRESHOLDS.strain ? .055 : -.28;
   state.wear = clamp(state.wear + wearing * dt / settings.strength, 0, 1);
   state.overload = state.tension > 100 ? state.overload + dt : 0;
   if (state.overload >= .5 * settings.strength || state.wear >= 1) return enter(state, 'linebreak', 'tension');

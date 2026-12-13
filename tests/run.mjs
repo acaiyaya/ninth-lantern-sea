@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { FIELD, MATERIALS, STEP } from '../game/src/config.js';
+import { FIELD, MATERIALS, STEP, STORAGE_KEY } from '../game/src/config.js';
 import { createSeededRandom, hashStringToSeed, pickWeighted } from '../game/src/random.js';
 import { RARITIES, SPECIES, speciesInWater, speciesWeight, rollSpecies, rollWeightKg, priceForCatch } from '../game/src/species.js';
 import { WATERS, TIMES_OF_DAY, WEATHERS, biteRateFor, tideForDay } from '../game/src/waters.js';
@@ -14,12 +14,15 @@ import { QUESTS, completedQuests, questProgress } from '../game/src/quests.js';
 import { catchValue, dayWorth, formatCoins, sellAll } from '../game/src/economy.js';
 import {
   chargePower, createFishingState, fishingStep, releaseCast, reelStep, resetFishing, scheduleBite,
-  setDrag, startCharge, strike, surgeStatus, tensionZone,
+  MAX_TENSION, setDrag, startCharge, strike, surgeStatus, tensionZone,
 } from '../game/src/fishing.js';
 import { createJournal, recordCatch, discoveredCount, journalGridCells, bestCatch } from '../game/src/journal.js';
 import { stageShot } from '../game/src/shots.js';
-import { advanceVoyage, CASTS_PER_PHASE, createVoyage, landCatch } from '../game/src/voyage.js';
+import { advanceVoyage, CASTS_PER_PHASE, createVoyage, landCatch, nextWeather, settleQuests } from '../game/src/voyage.js';
 import { boot, paintGame } from '../game/src/main.js';
+import { drawTensionGauge, NAV_BUTTONS } from '../game/src/render-hud.js';
+import { chartNode, SHOP_ROWS, SHOP_TABS } from '../game/src/render-screens.js';
+import { loadGame, saveGame } from '../game/src/storage.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 let assertions = 0;
@@ -137,16 +140,30 @@ function testGearQuestsAndEconomy() {
   equal(bought.coins, 300 - shopRod.price);
   ok(bought.ownedGear.includes(shopRod.id));
   equal(applyPurchase(bought, shopRod).coins, bought.coins);
+  const originalRod = shopCatalog().find(item => item.id === voyage.gear.rod);
+  const switched = applyPurchase(bought, originalRod);
+  equal(switched.gear.rod, originalRod.id);
+  equal(switched.coins, bought.coins);
+  const reequipped = applyPurchase(switched, shopRod);
+  equal(equippedGear(reequipped.gear).rod.id, shopRod.id);
+  equal(reequipped.coins, bought.coins);
+  same(reequipped.ownedGear, bought.ownedGear);
   const bait = shopCatalog().find(item => item.id === 'shrimp');
   const baitBought = applyPurchase(bought, bait);
   equal(baitBought.baitStock[bait.id], bait.pack);
   equal(applyPurchase(baitBought, bait).baitStock[bait.id], bait.pack * 2);
+  equal(applyPurchase(baitBought, bait).coins, baitBought.coins - bait.price);
+  ok(!baitBought.ownedGear.includes(bait.id));
   for (const recipe of RECIPES) {
     equal(craftLure(voyage, recipe), voyage);
-    const crafted = craftLure({ ...voyage, materials: { scale: 10, shell: 10, 'star-sand': 10 } }, recipe);
+    const materials = { scale: 10, shell: 10, 'star-sand': 10 };
+    const ready = { ...voyage, materials };
+    const crafted = craftLure(ready, recipe);
     equal(crafted.gear.bait, recipe.id);
     equal(crafted.baitStock[recipe.id], 4);
-    for (const [material, cost] of Object.entries(recipe.cost)) equal(crafted.materials[material], 10 - cost);
+    equal(crafted.coins, ready.coins);
+    same(materials, { scale: 10, shell: 10, 'star-sand': 10 });
+    for (const material of MATERIALS) equal(crafted.materials[material], 10 - (recipe.cost[material] ?? 0));
   }
   equal(QUESTS.length, 12);
   unique(QUESTS.map(quest => quest.id), 'quest ids');
@@ -164,6 +181,15 @@ function testGearQuestsAndEconomy() {
   equal(voyage.materials.scale, 1);
   equal(voyage.coins, 60 + 42 + 45);
   equal(completedQuests(voyage).length, 0);
+  same(voyage.claimed, ['first-light']);
+  const beforeOrders = voyage.coins;
+  voyage.unlocked.push('shoals');
+  voyage.stats.caught = 5;
+  same(settleQuests(voyage).map(quest => quest.id), ['reef-round', 'across-channel']);
+  equal(voyage.coins, beforeOrders + 65 + 80);
+  same(voyage.claimed, ['first-light', 'reef-round', 'across-channel']);
+  same(settleQuests(voyage), []);
+  equal(voyage.coins, beforeOrders + 65 + 80);
   equal(dayWorth(voyage.log), 42);
   equal(dayWorth([{ coins: 23 }, { coins: 45 }, { coins: 10 }]), 78);
   equal(dayWorth([]), 0);
@@ -176,12 +202,58 @@ function testGearQuestsAndEconomy() {
   const sale = sellAll({ ...voyage, hold: [landed, landed] });
   equal(sale.coins, voyage.coins + 84);
   same(sale.hold, []);
-  for (let cast = 0; cast < CASTS_PER_PHASE * TIMES_OF_DAY.length + 1; cast++) {
+}
+
+function testVoyageAndSave() {
+  const voyage = createVoyage(9);
+  const fish = { id: SPECIES[0].id, name: SPECIES[0].name, rarity: SPECIES[0].rarity, kg: 2, coins: 42 };
+  landCatch(voyage, fish);
+  const castsPerDay = CASTS_PER_PHASE * TIMES_OF_DAY.length;
+  const forecasts = [];
+  for (let cast = 0; cast <= castsPerDay * 3 + CASTS_PER_PHASE; cast++) {
+    const previousWeather = voyage.weather;
+    const forecast = nextWeather(voyage);
     advanceVoyage(voyage);
-    equal(voyage.time, TIMES_OF_DAY[Math.floor(cast / CASTS_PER_PHASE) % 4]);
-    equal(voyage.day, 1 + Math.floor(cast / (CASTS_PER_PHASE * 4)));
+    equal(voyage.casts, cast + 1);
+    equal(voyage.time, TIMES_OF_DAY[Math.floor(cast / CASTS_PER_PHASE) % TIMES_OF_DAY.length]);
+    equal(voyage.day, 1 + Math.floor(cast / castsPerDay));
+    same(voyage.tide, tideForDay(voyage.seed + voyage.day - 1));
+    equal(dayWorth(voyage.log), cast < castsPerDay ? fish.coins : 0);
+    equal(voyage.weather, cast > 0 && cast % CASTS_PER_PHASE === 0 ? forecast : previousWeather);
+    if (cast % CASTS_PER_PHASE === 0) forecasts.push(voyage.weather);
   }
+  same(forecasts.slice(0, 4), ['clear', 'aurora', 'rain', 'aurora']);
+  equal(voyage.weather, 'aurora');
   same(voyage.log, []);
+  equal(voyage.journal.entries[fish.id].count, 1);
+
+  const saved = {
+    journal: voyage.journal, coins: 827, gear: { ...voyage.gear, rod: 'copper', bait: 'shell-lure' },
+    ownedGear: [...voyage.ownedGear, 'copper'], baitStock: { 'shell-lure': 3 },
+    materials: { scale: 3, shell: 1, 'star-sand': 2 }, stats: voyage.stats, claimed: voyage.claimed,
+    unlocked: ['reef', 'shoals'], muted: true, ambient: false,
+  };
+  const storage = new Map();
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  } });
+  try {
+    same(loadGame(), {});
+    saveGame({ ...voyage, ...saved });
+    same(loadGame(), saved);
+    const restored = createVoyage(9, loadGame());
+    for (const [field, value] of Object.entries(saved)) same(restored[field], value, field);
+    equal(restored.screen, 'title');
+    equal(restored.fishing.phase, 'idle');
+    equal(restored.casts, 0);
+    storage.set(STORAGE_KEY, '{broken');
+    same(loadGame(), {});
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else delete globalThis.localStorage;
+  }
 }
 
 function testRandom() {
@@ -368,7 +440,10 @@ function testJournalAndShots() {
     equal(first.log.length, name === 'cast' ? 9 : 17);
     equal(dayWorth(first.log), name === 'cast' ? 1940 : 4280);
     equal(first.screen, name === 'journal' || name === 'map' ? name : 'play');
-    if (name === 'journal') equal(discoveredCount(first.journal), 34);
+    if (name === 'journal' || name === 'map') {
+      equal(discoveredCount(first.journal), 34);
+      equal(questProgress(first).find(quest => quest.id === 'keeper-index').current, 34);
+    }
     if (name === 'cover') {
       equal(first.fishing.fish.id, 'ninth-leviathan');
       equal(first.weather, 'aurora');
@@ -383,6 +458,7 @@ function testJournalAndShots() {
       equal(first.fishing.phase, 'bite');
     }
   }
+  same(stageShot('map').journal, stageShot('journal').journal);
   const unstaged = createVoyage();
   equal(stageShot('unrecognized', unstaged), unstaged);
   equal(unstaged.screen, 'title');
@@ -401,15 +477,46 @@ function tracingContext() {
   ctx.createLinearGradient = createGradient;
   ctx.createRadialGradient = createGradient;
   ctx.fillText = value => labels.push(value);
+  ctx.measureText = value => ({ width: value.length * Number.parseInt(ctx.font.split(' ')[1], 10) * .46 });
   return { ctx, labels };
+}
+
+function testTensionGauge() {
+  const game = createVoyage();
+  const ranges = [
+    [0, 'slack'], [18, 'slack'], [36.99, 'slack'], [37, 'sweet'], [60, 'sweet'],
+    [72.99, 'sweet'], [73, 'strain'], [82, 'strain'], [83.99, 'strain'],
+    [84, 'danger'], [86, 'danger'], [100, 'danger'], [MAX_TENSION, 'danger'],
+  ];
+  for (const [tension, zone] of ranges) {
+    const { ctx, labels } = tracingContext();
+    const segments = [];
+    let tip;
+    ctx.roundRect = (x, y, width) => { if (y === 593) segments.push({ x, width }); };
+    ctx.lineTo = (x, y) => { if (y === 599) tip = x; };
+    game.fishing.tension = tension;
+    drawTensionGauge(ctx, game);
+    equal(tensionZone(tension), zone);
+    same(labels.slice(2), ['SLACK', 'SWEET', 'STRAIN', 'DANGER']);
+    equal(segments.length, 4);
+    const trackStart = segments[0].x;
+    const trackEnd = segments.at(-1).x + segments.at(-1).width;
+    const expectedTip = trackStart + (trackEnd - trackStart) * tension / MAX_TENSION;
+    range(tip, expectedTip - 1e-9, expectedTip + 1e-9);
+    const index = segments.findLastIndex(segment => tip >= segment.x);
+    equal(labels[2 + index].toLowerCase(), zone);
+    ok(tip <= segments[index].x + segments[index].width);
+  }
 }
 
 function testCanvasAndControls() {
   const stages = {
     cover: ['IT RUNS — EASE OFF!', '86%', '35%', 'The Ninth Lantern Leviathan'],
-    cast: ['STRIKE!', 'SET THE HOOK', '← / → aim   ·   Space to cast'],
-    journal: ['Lantern Journal', '34 of 48 species', 'BEST CATCH'],
-    map: ['Archipelago Chart', 'Lantern Shop', 'Keeper’s Orders', 'Abyss Trench'],
+    cast: ['STRIKE!', '!', 'SET THE HOOK', '← / → aim   ·   Space to cast'],
+    journal: ['Lantern Journal', '34 of 48 species', 'BEST CATCH', 'FIELD NOTES', 'Reliquary Ray',
+      'It lifts gold dust from the fallen altar.', 'Home water', 'Rarity', '5.3–17.6 kg', '6.9 kg · 1 landed'],
+    map: ['Archipelago Chart', 'Lantern Shop', 'Keeper’s Orders', 'Abyss Trench', '34/48',
+      'Ebb tide · -6% bite rate', 'Next weather · Starfall'],
   };
   for (const [name, expected] of Object.entries(stages)) {
     const { ctx, labels } = tracingContext();
@@ -423,15 +530,35 @@ function testCanvasAndControls() {
     for (const label of expected) ok(labels.includes(label), name + ' did not draw ' + label);
   }
 
+  const shop = stageShot('map');
+  const effects = [
+    '+8% reach · +0.09s strike window · +8% flex', '+12% retrieve speed · +10% control',
+    '+19% line strength', '+19% bite · +13% rarity · +0.06s strike window',
+    '+10% boat stability', '+38% bite · +48% rarity · +0.16s strike window',
+  ];
+  for (const [index, tab] of SHOP_TABS.entries()) {
+    const { ctx, labels } = tracingContext();
+    shop.shopTab = tab;
+    paintGame(ctx, shop);
+    ok(labels.includes(effects[index]), `missing selected item effect in ${tab}`);
+  }
+
   const { ctx, labels } = tracingContext();
   const timers = [];
   const handlers = new Map();
-  const canvas = { getContext: () => ctx, addEventListener() {} };
+  const pointerHandlers = new Map();
+  const bounds = { left: 20, top: 10, width: 640, height: 360 };
+  const canvas = {
+    getContext: () => ctx, getBoundingClientRect: () => bounds,
+    addEventListener: (event, handler) => pointerHandlers.set(event, handler),
+    setPointerCapture: id => equal(id, 1), focus: options => equal(options.preventScroll, true),
+  };
   const status = { textContent: '' };
+  let save = JSON.stringify({ coins: 600, materials: { scale: 3, shell: 3, 'star-sand': 0 } });
   const fakeBrowser = {
     document: { querySelector: selector => selector === '#game' ? canvas : status },
     location: { search: '?seed=9' },
-    localStorage: { getItem: () => '{}', setItem() {} },
+    localStorage: { getItem: () => save, setItem: (key, value) => { save = value; } },
     requestAnimationFrame: callback => timers.push(callback),
     window: { addEventListener: (event, handler) => handlers.set(event, handler) },
   };
@@ -442,11 +569,25 @@ function testCanvasAndControls() {
       timers.shift()(milliseconds += 1000 / 60);
     }
   }
-  const key = (event, code) => handlers.get(event)({ code, preventDefault() {} });
+  const key = (event, code, shiftKey = false) => {
+    let prevented = false;
+    handlers.get(event)({ code, shiftKey, preventDefault: () => { prevented = true; } });
+    return prevented;
+  };
   const press = code => {
-    key('keydown', code);
+    ok(key('keydown', code), `${code} should suppress the browser action`);
     frames(1);
     key('keyup', code);
+    frames(1);
+  };
+  const click = (x, y) => {
+    let prevented = false;
+    const event = { clientX: bounds.left + x / 2, clientY: bounds.top + y / 2, pointerId: 1,
+      button: 0, preventDefault: () => { prevented = true; } };
+    pointerHandlers.get('pointerdown')(event);
+    ok(prevented);
+    frames(1);
+    pointerHandlers.get('pointerup')(event);
     frames(1);
   };
   const oldGlobals = Object.fromEntries(Object.keys(fakeBrowser).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
@@ -482,14 +623,68 @@ function testCanvasAndControls() {
       frames(1);
     }
     ok(labels.includes('Caught 1'));
+    if (holding) key('keyup', 'Space');
     frames(60);
     ok(labels.some(label => label.endsWith(' CATCH')));
     press('KeyJ');
     ok(labels.includes('1 of 48 species'));
+    ok(labels.includes('Best caught'));
+    press('ArrowRight');
+    equal(status.textContent, 'Undiscovered species');
+    press('ArrowLeft');
+    ok(labels.includes('Best caught'));
+    equal(key('keydown', 'Tab', true), false);
     press('Tab');
     ok(labels.includes('Archipelago Chart'));
+    press('ArrowDown');
+    const beforeRod = JSON.parse(save).coins;
+    press('Enter');
+    equal(JSON.parse(save).gear.rod, 'copper');
+    equal(JSON.parse(save).coins, beforeRod - 105);
+    press('ArrowRight');
+    ok(labels.includes('Handspool'));
     press('KeyC');
     ok(labels.includes('Mirror Spoon'));
+    const beforeCraft = JSON.parse(save).coins;
+    press('KeyC');
+    equal(JSON.parse(save).gear.bait, 'scale-lure');
+    equal(JSON.parse(save).baitStock['scale-lure'], 4);
+    equal(JSON.parse(save).materials.scale, 1);
+    equal(JSON.parse(save).coins, beforeCraft);
+    press('Digit2');
+    equal(status.textContent, 'Moored at Glassbell Shoals');
+    ok(JSON.parse(save).unlocked.includes('shoals'));
+    equal(JSON.parse(save).coins, beforeCraft - WATERS[1].unlockCoins + 80);
+    press('KeyF');
+    ok(labels.some(label => label.endsWith(' CATCH')));
+    ok(!labels.includes('Archipelago Chart'));
+
+    press('Tab');
+    const reef = chartNode(WATERS[0]).label;
+    click(reef.x + reef.w - 3, reef.y + reef.h - 3);
+    equal(status.textContent, 'Moored at Candlewake Reef');
+    press('ArrowRight');
+    click(SHOP_ROWS.x + 16, SHOP_ROWS.y + 20);
+    equal(JSON.parse(save).gear.rod, 'willow');
+    equal(JSON.parse(save).coins, beforeCraft - WATERS[1].unlockCoins + 80);
+    press('Escape');
+    ok(!labels.includes('Archipelago Chart'));
+    key('keydown', 'Space');
+    frames(39);
+    key('keyup', 'Space');
+    for (let frame = 0; frame < 480 && !labels.includes('STRIKE!'); frame++) frames(1);
+    ok(labels.includes('STRIKE!'));
+    key('keydown', 'Space');
+    frames(1);
+    const chartButton = NAV_BUTTONS.find(button => button.value === 'map');
+    click(chartButton.x + 20, chartButton.y + 16);
+    ok(labels.includes('LINE TENSION'));
+    ok(!labels.includes('Archipelago Chart'));
+    const readTension = () => Number.parseInt(labels.find(label => /^\d+%$/.test(label)), 10);
+    const tension = readTension();
+    frames(9);
+    ok(readTension() > tension, 'holding Space continues reeling after releasing the pointer');
+    key('keyup', 'Space');
   } finally {
     for (const [name, descriptor] of Object.entries(oldGlobals)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -590,10 +785,12 @@ function testOfflineAndPackaging() {
 try {
   block('Species and waters', testSpeciesAndWaters);
   block('Gear, quests, voyage, and economy', testGearQuestsAndEconomy);
+  block('Voyage forecast and save roundtrip', testVoyageAndSave);
   block('Randomness and weighted rolls', testRandom);
   block('Fishing simulation and timing', testFishing);
   block('Journal and deterministic stages', testJournalAndShots);
-  block('Canvas labels, keyboard flow, and direct-open entry', testCanvasAndControls);
+  block('Tension gauge and simulation thresholds', testTensionGauge);
+  block('Canvas labels, keyboard and mouse flow, and direct-open entry', testCanvasAndControls);
   block('Offline sources and submission packaging', testOfflineAndPackaging);
   console.log(`Passed ${assertions.toLocaleString('en-US')} assertions.`);
 } catch (error) {

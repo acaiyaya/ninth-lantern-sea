@@ -1,3 +1,5 @@
+import { discoveredCount } from './journal.js';
+
 export const QUESTS = [
   { id: 'first-light', name: 'First Light', desc: 'Land your first catch.', target: 1, kind: 'caught', reward: 45 },
   { id: 'reef-round', name: 'Reef Round', desc: 'Land five fish.', target: 5, kind: 'caught', reward: 65 },
@@ -15,7 +17,7 @@ export const QUESTS = [
 
 export function questProgress(state) {
   const values = {
-    caught: state.stats.caught, discovered: Object.keys(state.journal.entries).length,
+    caught: state.stats.caught, discovered: discoveredCount(state.journal),
     rarities: state.stats.rarities, legendary: state.stats.legendary,
     waters: state.unlocked.length, bestKg: state.journal.best?.kg ?? 0, stars: state.stats.stars,
   };
